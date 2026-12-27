@@ -27,7 +27,10 @@ impl Filter {
                     && (network.is_none() || network == target)
                     && match self {
                         Self::All => true,
-                        Self::Strict => demo.rules[a].is_some(),
+                        Self::Strict => {
+                            demo.rules[a].is_some()
+                                && demo.policies[a] == crate::demo::Policy::Strict
+                        }
                         Self::DefaultRoute => demo.rules[a].is_none(),
                         Self::Blocked => demo.route(a).is_none(),
                     }

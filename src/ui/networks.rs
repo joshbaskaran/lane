@@ -9,17 +9,25 @@ const LINKS: [(&str, &str, &str, &str); 3] = [
     ("wg0", "10.8.0.4", "10.8.0.1", "10.8.0.2"),
 ];
 
-pub(super) struct Profile {
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Profile {
     pub name: String,
     pub color: u32,
-    icon: &'static str,
+    icon: String,
 }
 impl Profile {
+    pub fn valid(profiles: &[Self]) -> bool {
+        profiles.iter().enumerate().all(|(i, p)| {
+            validate(profiles, i, &p.name).is_ok()
+                && COLORS.contains(&p.color)
+                && ICONS.contains(&p.icon.as_str())
+        })
+    }
     pub fn new(n: usize) -> Self {
         Self {
             name: NETWORKS[n].into(),
             color: COLORS[n],
-            icon: ICONS[n],
+            icon: ICONS[n].into(),
         }
     }
 }
@@ -63,7 +71,12 @@ impl Dashboard {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().text_xl().text_color(rgb(p.color)).child(p.icon))
+            .child(
+                div()
+                    .text_xl()
+                    .text_color(rgb(p.color))
+                    .child(p.icon.clone()),
+            )
             .child(
                 div()
                     .flex_1()
@@ -137,7 +150,7 @@ impl Dashboard {
                     .text_color(rgb(MUTED))
                     .child(format!("{}  ·  {}", NETWORKS[n], interface)),
             )
-            .child(div().mt_4().mb_2().child("Personalize  ·  This session"))
+            .child(div().mt_4().mb_2().child("Personalize"))
             .child(Input::new(&self.rename))
             .when_some(self.name_error, |d, e| {
                 d.child(div().text_xs().text_color(rgb(0xf87171)).child(e))
@@ -152,6 +165,7 @@ impl Dashboard {
                             match validate(&s.profiles, n, &s.rename.read(cx).value()) {
                                 Ok(name) => {
                                     s.profiles[n].name = name;
+                                    s.save();
                                     s.name_error = None;
                                 }
                                 Err(error) => s.name_error = Some(error),
@@ -163,6 +177,7 @@ impl Dashboard {
                         control("reset-profile", "Reset", false).on_click(cx.listener(
                             move |s, _, window, cx| {
                                 s.profiles[n] = Profile::new(n);
+                                s.save();
                                 s.name_error = None;
                                 s.rename.update(cx, |input, cx| {
                                     input.set_value(NETWORKS[n], window, cx)
@@ -184,6 +199,7 @@ impl Dashboard {
                 .text_color(rgb(color))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.profiles[n].color = color;
+                    s.save();
                     cx.notify()
                 })),
             );
@@ -191,7 +207,8 @@ impl Dashboard {
             icons = icons.child(
                 control(("icon", i), icon, p.icon == icon).on_click(cx.listener(
                     move |s, _, _, cx| {
-                        s.profiles[n].icon = icon;
+                        s.profiles[n].icon = icon.into();
+                        s.save();
                         cx.notify()
                     },
                 )),
@@ -232,7 +249,9 @@ impl Dashboard {
         panel = panel
             .child(div().mt_4().mb_1().child("Session usage"))
             .child(values(total, false));
-        let apps = Filter::All.results(&self.demo, "", Some(n));
+        let apps: Vec<_> = (0..APPS.len())
+            .filter(|&a| self.demo.route(a) == Some(n) || self.demo.rules[a] == Some(n))
+            .collect();
         panel = panel.child(
             div()
                 .mt_4()
@@ -243,7 +262,7 @@ impl Dashboard {
             let status = if self.demo.route(a).is_none() {
                 "Blocked"
             } else if self.demo.rules[a].is_some() {
-                "Strict"
+                self.policy_label(a)
             } else {
                 "Default"
             };

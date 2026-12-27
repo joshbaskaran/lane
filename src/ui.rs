@@ -1,5 +1,6 @@
 mod applications;
-mod networks;
+pub(crate) mod networks;
+mod settings;
 mod usage;
 use crate::demo::{APPS, Demo, NETWORKS};
 use crate::filter::Filter;
@@ -23,6 +24,10 @@ const MUTED: u32 = 0x9ba4ae;
 
 pub struct Dashboard {
     pub demo: Demo,
+    store: crate::storage::Store,
+    record: bool,
+    retention: i64,
+    confirm_clear: bool,
     selected: Option<usize>,
     profiles: [networks::Profile; 3],
     inspector: Option<usize>,
@@ -98,6 +103,7 @@ impl Render for Dashboard {
                             control("collapse", if compact { "»" } else { "«" }, true).on_click(
                                 cx.listener(|s, _, _, cx| {
                                     s.compact = !s.compact;
+                                    s.save();
                                     cx.notify()
                                 }),
                             ),
@@ -117,6 +123,7 @@ impl Render for Dashboard {
                 )
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.page = i;
+                    s.confirm_clear = false;
                     s.inspector = None;
                     s.selected = None;
                     s.editing = None;
@@ -149,7 +156,7 @@ impl Render for Dashboard {
                         "●   Demo   ·   Simulated traffic"
                     })),
             );
-        if live && self.page != 5 && !tight {
+        if live && self.page < 3 && !tight {
             body = body.child(
                 div()
                     .flex()
@@ -213,39 +220,35 @@ impl Render for Dashboard {
             }
             body = body.child(cards);
         }
+        if let Some(error) = &self.store.error {
+            body = body.child(
+                div()
+                    .text_color(rgb(0xf87171))
+                    .mb_3()
+                    .child(format!("Changes are only in memory. {error}")),
+            );
+        }
         if self.page == 3 {
             body = body.child(self.analytics(cx));
         } else if self.page == 5 {
-            body = body.child(
-                control(
-                    "rates",
-                    if self.hide_rates {
-                        "Show live traffic"
-                    } else {
-                        "Hide live traffic"
-                    },
-                    true,
-                )
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.hide_rates = !s.hide_rates;
-                    cx.notify()
-                })),
-            );
+            body = body.child(self.settings(cx));
+        } else if self.page == 4 {
+            body = body.child(self.rule_list(cx));
         } else if self.page != 2 {
             let results = if self.page == 1 {
                 self.matches(cx)
             } else {
-                (0..APPS.len())
-                    .filter(|&a| self.page != 4 || self.demo.rules[a].is_some())
-                    .collect()
+                (0..APPS.len()).collect()
             };
             if self.page == 1 {
                 body = body.child(self.toolbar(results.len(), cx));
             } else {
-                body = body.child(div().mb_3().text_color(rgb(MUTED)).child(match self.page {
-                    4 => "STRICT ASSIGNMENTS",
-                    _ => "ACTIVE APPLICATIONS",
-                }));
+                body = body.child(
+                    div()
+                        .mb_3()
+                        .text_color(rgb(MUTED))
+                        .child("ACTIVE APPLICATIONS"),
+                );
             }
             if results.is_empty() {
                 body = body.child(
@@ -254,11 +257,7 @@ impl Render for Dashboard {
                         .bg(rgb(PANEL))
                         .p_6()
                         .text_color(rgb(MUTED))
-                        .child(if self.page == 4 {
-                            "No strict assignments yet."
-                        } else {
-                            "No matching applications. Clear the filters or try another name."
-                        }),
+                        .child("No matching applications. Clear the filters or try another name."),
                 );
             }
             for a in results {
@@ -337,7 +336,8 @@ impl Render for Dashboard {
                         menu = menu.child(
                             control(("option", i), label.to_string(), rule == choice).on_click(
                                 cx.listener(move |s, _, _, cx| {
-                                    s.demo.rules[a] = choice;
+                                    s.demo.assign(a, choice);
+                                    s.save();
                                     s.editing = None;
                                     cx.notify()
                                 }),

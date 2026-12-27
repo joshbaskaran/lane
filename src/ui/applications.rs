@@ -2,7 +2,7 @@ use super::*;
 use gpui_component::input::{Input, InputEvent};
 
 impl Dashboard {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, store: crate::storage::Store) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search applications"));
         cx.subscribe(&search, |s, _, event: &InputEvent, cx| {
             match event {
@@ -13,15 +13,21 @@ impl Dashboard {
             cx.notify();
         })
         .detach();
+        let prefs = store.prefs.clone();
+        let demo = Demo::with_rules(prefs.rules, prefs.policies);
         Self {
-            demo: Demo::default(),
+            demo,
+            store,
+            record: prefs.record,
+            retention: prefs.retention,
+            confirm_clear: false,
             page: 0,
-            compact: false,
-            hide_rates: false,
+            compact: prefs.compact,
+            hide_rates: prefs.hide_rates,
             editing: None,
             selected: None,
             inspector: None,
-            profiles: std::array::from_fn(networks::Profile::new),
+            profiles: prefs.profiles,
             rename: cx.new(|cx| InputState::new(window, cx).placeholder("Network name")),
             name_error: None,
             usage: Default::default(),
@@ -165,19 +171,24 @@ impl Dashboard {
                 control(("assign", i), title, choice == rule)
                     .mb_1()
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        s.demo.rules[a] = choice;
+                        s.demo.assign(a, choice);
+                        s.save();
                         s.editing = None;
                         cx.notify()
                     })),
             );
         }
-        panel = panel.child(div().text_xs().text_color(rgb(MUTED)).mt_2().child(
-            if rule.is_some() {
-                "Strict · Traffic stops if this network disconnects."
-            } else {
-                "Automatic · Uses the first available network."
-            },
-        ));
+        if let Some(primary) = rule {
+            panel = panel.child(self.policy_choices(a, primary, cx));
+        } else {
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .mt_2()
+                    .child("Automatic · Uses the first available network."),
+            );
+        }
         if !self.hide_rates {
             panel = panel
                 .child(heading("Live traffic  ·  60 seconds"))

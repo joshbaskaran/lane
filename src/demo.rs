@@ -18,7 +18,17 @@ pub type History = [Traffic; WINDOW];
 
 pub type Breakdown = [[Traffic; NETWORKS.len()]; APPS.len()];
 
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Policy {
+    #[default]
+    Strict,
+    Fallback,
+    Backup(usize),
+}
+
 pub struct Demo {
+    pub policies: [Policy; 5],
+    pub temporary: [bool; 5],
     pub online: [bool; 3],
     pub rules: [Option<usize>; 5],
     pub apps: [History; 5],
@@ -28,11 +38,20 @@ pub struct Demo {
     tick: usize,
 }
 
+pub const DEFAULT_RULES: [Option<usize>; 5] = [Some(1), Some(0), Some(2), None, None];
+
 impl Default for Demo {
     fn default() -> Self {
+        Self::with_rules(DEFAULT_RULES, Default::default())
+    }
+}
+impl Demo {
+    pub fn with_rules(rules: [Option<usize>; 5], policies: [Policy; 5]) -> Self {
         let mut demo = Self {
+            policies,
+            temporary: [false; 5],
             online: [true; 3],
-            rules: [Some(1), Some(0), Some(2), None, None],
+            rules,
             apps: [[Traffic::default(); WINDOW]; 5],
             networks: [[Traffic::default(); WINDOW]; 3],
             totals: Default::default(),
@@ -52,10 +71,36 @@ impl Default for Demo {
 impl Demo {
     pub fn route(&self, app: usize) -> Option<usize> {
         match self.rules[app] {
-            Some(i) => self.online[i].then_some(i),
+            Some(i) if self.online[i] => Some(i),
+            Some(_) => match self.policies[app] {
+                Policy::Strict => None,
+                Policy::Fallback => self.online.iter().position(|up| *up),
+                Policy::Backup(i) => self.online[i].then_some(i),
+            },
             None => self.online.iter().position(|up| *up),
         }
     }
+    pub fn assign(&mut self, a: usize, choice: Option<usize>) {
+        if self.rules[a] != choice {
+            self.rules[a] = choice;
+            if choice.is_none() {
+                self.temporary[a] = false;
+            }
+            self.policies[a] = Policy::Strict;
+        }
+    }
+    pub fn saved_rules(&self) -> ([Option<usize>; 5], [Policy; 5]) {
+        let mut rules = self.rules;
+        let mut policies = self.policies;
+        for (a, temporary) in self.temporary.iter().enumerate() {
+            if *temporary {
+                rules[a] = None;
+                policies[a] = Policy::Strict;
+            }
+        }
+        (rules, policies)
+    }
+
     pub fn rate(&self, app: usize) -> Traffic {
         if self.route(app).is_none() {
             return Traffic::default();
@@ -129,6 +174,34 @@ impl Demo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn temporary_pin_only_affects_the_current_session() {
+        let mut demo = Demo::default();
+        demo.temporary[0] = true;
+        demo.policies[0] = Policy::Backup(2);
+        let (rules, policies) = demo.saved_rules();
+        assert_eq!(demo.route(0), Some(1));
+        assert_eq!(rules[0], None);
+        assert_eq!(policies[0], Policy::Strict);
+        assert_eq!(rules[1], demo.rules[1]);
+        demo.assign(0, None);
+        assert!(!demo.temporary[0]);
+    }
+    #[test]
+    fn backup_never_uses_an_unlisted_route() {
+        let mut d = Demo::default();
+        d.policies[0] = Policy::Backup(2);
+        d.online[1] = false;
+        assert_eq!(d.route(0), Some(2));
+        d.online[2] = false;
+        assert_eq!(d.route(0), None);
+        d.policies[0] = Policy::Fallback;
+        assert_eq!(d.route(0), Some(0));
+        d.online[1] = true;
+        assert_eq!(d.route(0), Some(1));
+        d.assign(0, Some(0));
+        assert_eq!(d.policies[0], Policy::Strict);
+    }
     #[test]
     fn usage_excludes_preview_and_keeps_the_original_route() {
         let mut demo = Demo::default();

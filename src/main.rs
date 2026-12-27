@@ -1,6 +1,7 @@
 mod demo;
 mod filter;
 mod graph;
+mod storage;
 mod ui;
 use gpui::{prelude::*, *};
 use std::{process::ExitCode, time::Duration};
@@ -15,7 +16,8 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         };
     }
-    gpui_platform::application().run(|cx| {
+    let store = storage::Store::open();
+    gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
         gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
         cx.on_window_closed(|cx, _| {
@@ -35,14 +37,14 @@ fn main() -> ExitCode {
                 }),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 let view = cx.new(|cx: &mut Context<ui::Dashboard>| {
                     cx.spawn(async move |weak, cx| {
                         loop {
                             cx.background_executor().timer(Duration::from_secs(1)).await;
                             if weak
                                 .update(cx, |view, cx| {
-                                    view.demo.advance();
+                                    view.advance();
                                     cx.notify();
                                 })
                                 .is_err()
@@ -52,7 +54,7 @@ fn main() -> ExitCode {
                         }
                     })
                     .detach();
-                    ui::Dashboard::new(window, cx)
+                    ui::Dashboard::new(window, cx, store)
                 });
                 cx.new(|cx| gpui_component::Root::new(view, window, cx))
             },

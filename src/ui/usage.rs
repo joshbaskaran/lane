@@ -7,6 +7,7 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Usage {
     seconds: Option<usize>,
+    days: Option<i64>,
     app: Option<usize>,
     network: Option<usize>,
     sort: Sort,
@@ -55,7 +56,11 @@ impl Usage {
 impl Dashboard {
     pub(super) fn analytics(&self, cx: &mut Context<Self>) -> Div {
         let state = &self.usage;
-        let summary = state.summarize(self.demo.usage(state.seconds));
+        let days = state.days.map(|d| d.min(self.retention));
+        let summary = state.summarize(match days {
+            Some(count) => self.store.usage(count),
+            None => self.demo.usage(state.seconds),
+        });
         let mut periods = div().flex().flex_wrap().gap_2();
         for (i, (seconds, label)) in [
             (None, "This session"),
@@ -66,12 +71,34 @@ impl Dashboard {
         .enumerate()
         {
             periods = periods.child(
-                control(("period", i), label, state.seconds == seconds).on_click(cx.listener(
-                    move |s, _, _, cx| {
-                        s.usage.seconds = seconds;
+                control(
+                    ("period", i),
+                    label,
+                    days.is_none() && state.seconds == seconds,
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.usage.seconds = seconds;
+                    s.usage.days = None;
+                    cx.notify()
+                })),
+            );
+        }
+        for count in [1, 7, 30, 90] {
+            if count > self.retention {
+                continue;
+            }
+            let label = if count == 1 {
+                "Today".into()
+            } else {
+                format!("{count} days")
+            };
+            periods = periods.child(
+                control(("days", count as usize), label, days == Some(count)).on_click(
+                    cx.listener(move |s, _, _, cx| {
+                        s.usage.days = Some(count);
                         cx.notify()
-                    },
-                )),
+                    }),
+                ),
             );
         }
         let mut totals = div().flex().gap_3().my_4();
@@ -122,7 +149,61 @@ impl Dashboard {
             ));
         }
         let mut body = div().child(periods).child(totals);
-        if !self.hide_rates {
+        if let Some(count) = days {
+            let status = if self.record {
+                "Daily totals · UTC"
+            } else {
+                "History paused · UTC"
+            };
+            let mut chart = div()
+                .bg(rgb(PANEL))
+                .rounded_lg()
+                .p_4()
+                .mb_4()
+                .child(div().text_xs().text_color(rgb(MUTED)).child(status));
+            let today = crate::storage::today();
+            let daily: Vec<_> = (today + 1 - count..=today)
+                .map(|day| {
+                    state
+                        .summarize(self.store.days.get(&day).copied().unwrap_or_default())
+                        .total
+                })
+                .collect();
+            let peak = daily
+                .iter()
+                .map(|t| t.down + t.up)
+                .max()
+                .unwrap_or_default();
+            if peak == 0 {
+                chart = chart.child(div().mt_2().child("No saved traffic for this selection."));
+            } else if count > 1 {
+                let mut bars = div().flex().gap(px(2.)).h(px(94.)).my_2();
+                for t in daily {
+                    bars = bars.child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .justify_end()
+                            .bg(rgb(0x202428))
+                            .child(div().bg(rgb(UP)).h(relative(t.up as f32 / peak as f32)))
+                            .child(div().bg(rgb(DOWN)).h(relative(t.down as f32 / peak as f32))),
+                    );
+                }
+                chart = chart.child(bars).child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(format!("{} days ago", count - 1))
+                        .child(format!("Peak day  ·  {}", amount(peak, false)))
+                        .child("Today"),
+                );
+            }
+            body = body.child(chart);
+        } else if !self.hide_rates {
             let mut history = [Traffic::default(); crate::demo::WINDOW];
             for (dest, sample) in history.iter_mut().rev().zip(self.demo.recent().rev()) {
                 *dest = state.summarize(*sample).total;
