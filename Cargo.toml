@@ -4,3 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+gpui-component = "1.1"
+
+[workspace]
+resolver = "3"
+
+[profile.dev]
+debug = 0

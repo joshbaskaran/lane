@@ -1,5 +1,6 @@
 # Delivery plan
 
+Current prototype — Six navigable views, simulated assignments, network availability, live download rates and session totals work in memory. Uploads, graphs, search, persistent rules and real routing remain open.
 - M0 — Workspace, build and project agreements. Networking feasibility remains open.
 - M1 — Desktop shell and navigation. Follow up with icons and accessibility.
 - M2–M5 — Interactive simulation, assignment, networks, usage, rules and preferences. Verify failure behavior and usability before connecting real controls.
