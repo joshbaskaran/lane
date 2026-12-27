@@ -128,7 +128,7 @@ See the [defensive review](docs/security.md) and [preview checklist](docs/releas
 
 ## Personal alpha setup
 
-Build a [local preview](docs/release.md), extract it, then follow the [installer guide](packaging/preview.md#manage-a-personal-installation). From a checkout you can also run `python3 -IS packaging/manage.py install --binary target/release/lane` after a locked release build. Use `update` with the same option for subsequent builds. Login startup is off by default. Run `python3 -IS packaging/manage.py autostart-on` or `autostart-off` to change it. Uninstall with `python3 -IS packaging/manage.py uninstall`. The manager does not start services or enable recording.
+Build a [local preview](docs/release.md), extract it, then follow the [installer guide](packaging/preview.md#manage-a-personal-installation). From a checkout you can also run `python3 -IS packaging/manage.py install --binary target/release/lane` after a locked release build. Use `update` with the same option for subsequent builds. Login startup is off by default. Run `python3 -IS packaging/manage.py autostart-on` or `autostart-off` to change it. Uninstall with `python3 -IS packaging/manage.py uninstall`. A changed build refreshes the running user daemon and tray automatically. Run updates from your desktop session after finishing Lane launches. Stopped components stay stopped and recording settings are preserved.
 
 ### Capture an edge case
 

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Manage a local Lane preview. No network, root access or service activation."""
+"""Manage a local Lane preview. Refresh active components on update."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import select
+import signal
 import stat
 import subprocess
 import sys
@@ -54,6 +56,81 @@ def desktop(binary, option):
             'Terminal=false\nCategories=Network;Utility;\n').encode()
 
 
+def running(binary):
+    """Only consider this installation, including stale copies after a failed refresh."""
+    for proc in Path('/proc').glob('[0-9]*'):
+        try:
+            if proc.stat().st_uid != os.getuid():
+                continue
+            if os.readlink(proc / 'exe') not in (str(binary), str(binary) + ' (deleted)'):
+                continue
+            args = (proc / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0')[1:]
+            if args in ([b'daemon'], [b'--tray']):
+                yield proc, args[0]
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+
+
+def service_pid():
+    return subprocess.check_output(
+        ['systemctl', '--user', 'show', 'lane.service', '-p', 'MainPID', '--value'],
+        text=True, timeout=10).strip()
+
+
+def refresh_plan(binary, changed):
+    daemon = tray = None
+    for proc, mode in running(binary):
+        if not changed and binary.samefile(proc / 'exe'):
+            continue
+        if mode == b'daemon':
+            if service_pid() != proc.name:
+                raise ValueError('Unmanaged Lane daemon. Stop it before updating.')
+            daemon = proc
+        else:
+            if tray:
+                raise ValueError('Multiple Lane trays running. Quit extra trays before updating.')
+            if any(p.read_bytes().strip() for p in proc.glob('task/*/children')):
+                raise ValueError('Tray has active children. Finish Lane sessions before updating.')
+            tray = proc
+    return daemon, tray
+
+
+def refresh(binary, daemon, tray):
+    if daemon:
+        if service_pid() != daemon.name:
+            raise ValueError('Daemon changed during update')
+        subprocess.run(['systemctl', '--user', 'try-restart', 'lane.service'],
+                       check=True, timeout=30)
+        pid = service_pid()
+        if not pid.isdecimal() or not binary.samefile(Path('/proc') / pid / 'exe'):
+            raise ValueError('lane.service did not load the installed executable')
+        print('Updated running daemon.')
+    if tray:
+        # Pin the process before checking its identity again to avoid PID reuse.
+        fd = os.pidfd_open(int(tray.name))
+        try:
+            if (tray, b'--tray') not in running(binary) or binary.samefile(tray / 'exe'):
+                raise ValueError('Tray changed during update')
+            if any(p.read_bytes().strip() for p in tray.glob('task/*/children')):
+                raise ValueError('Tray started a session during update')
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+            poll = select.poll()
+            poll.register(fd, select.POLLIN)
+            if not poll.poll(5000):
+                raise ValueError('Tray did not exit')
+        finally:
+            os.close(fd)
+        child = subprocess.Popen([binary, '--tray'], start_new_session=True, cwd=Path.home(),
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        try:
+            child.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            print('Updated running tray.')
+        else:
+            raise ValueError('Updated tray exited. Start lane --tray from your desktop.')
+
+
 def manage(action, source):
     if os.getuid() == 0 or os.geteuid() != os.getuid():
         raise ValueError('Run as your regular desktop user')
@@ -94,6 +171,8 @@ def manage(action, source):
     else:
         desired[startup] = desktop(binary, '--tray') if action == 'autostart-on' else None
 
+    if action == 'update':
+        plan = refresh_plan(binary, desired[binary] != prior[binary])
     changed = []
     try:
         for path, content in desired.items():
@@ -121,7 +200,10 @@ def manage(action, source):
     else:
         print(f'Lane at {binary}. Tray at login is {"on" if desired[startup] else "off"}.')
         if action == 'update':
-            print('Quit and reopen Lane to use the updated build.')
+            try:
+                refresh(binary, *plan)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                raise ValueError(f'Files updated, refresh incomplete: {error}') from error
 
 
 if __name__ == '__main__':
