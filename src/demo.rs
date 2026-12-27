@@ -1,21 +1,46 @@
 pub const NETWORKS: [&str; 3] = ["Ethernet", "Wi-Fi", "Personal VPN"];
 pub const APPS: [&str; 5] = ["Firefox", "Steam", "Discord", "Spotify", "Signal"];
 
+pub const WINDOW: usize = 60;
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Traffic {
+    pub down: u64,
+    pub up: u64,
+}
+impl std::ops::AddAssign for Traffic {
+    fn add_assign(&mut self, other: Self) {
+        self.down += other.down;
+        self.up += other.up;
+    }
+}
+pub type History = [Traffic; WINDOW];
+
 pub struct Demo {
     pub online: [bool; 3],
     pub rules: [Option<usize>; 5],
-    pub downloaded: [[u64; 3]; 5],
+    pub apps: [History; 5],
+    pub networks: [History; 3],
+    pub totals: [[Traffic; 3]; 5],
     tick: usize,
 }
 
 impl Default for Demo {
     fn default() -> Self {
-        Self {
+        let mut demo = Self {
             online: [true; 3],
             rules: [Some(1), Some(0), Some(2), None, None],
-            downloaded: Default::default(),
+            apps: [[Traffic::default(); WINDOW]; 5],
+            networks: [[Traffic::default(); WINDOW]; 3],
+            totals: Default::default(),
             tick: 0,
+        };
+        // Populate the demo preview without charging pre-launch traffic.
+        for _ in 0..WINDOW {
+            demo.advance();
         }
+        demo.totals = Default::default();
+        demo
     }
 }
 
@@ -26,19 +51,48 @@ impl Demo {
             None => self.online.iter().position(|up| *up),
         }
     }
-    pub fn rate(&self, app: usize) -> u64 {
+    pub fn rate(&self, app: usize) -> Traffic {
         if self.route(app).is_none() {
-            return 0;
+            return Traffic::default();
         }
-        [2100, 24600, 120, 320, 8][app] * (75 + ((self.tick * 17 + app * 23) % 51) as u64) / 100
+        let t = self.tick as f64;
+        let sample = |base: f64, phase: f64| {
+            let x = t + phase;
+            (base
+                * (0.74
+                    + 0.23 * (x * 0.32).sin()
+                    + 0.14 * (x * 0.87).cos()
+                    + 0.09 * (x * 1.91).sin())) as u64
+        };
+        Traffic {
+            down: sample([2100., 24600., 120., 320., 8.][app], app as f64 * 11.),
+            up: sample([340., 1200., 84., 18., 6.][app], app as f64 * 17. + 8.),
+        }
     }
-    pub fn advance(&mut self) {
-        for app in 0..APPS.len() {
-            if let Some(net) = self.route(app) {
-                self.downloaded[app][net] += self.rate(app);
+    pub fn network_rate(&self, n: usize) -> Traffic {
+        let mut sum = Traffic::default();
+        for a in 0..APPS.len() {
+            if self.route(a) == Some(n) {
+                sum += self.rate(a)
             }
         }
-        self.tick = (self.tick + 1) % 51;
+        sum
+    }
+    pub fn advance(&mut self) {
+        for history in &mut self.networks {
+            history.rotate_left(1);
+            history[WINDOW - 1] = Traffic::default();
+        }
+        for app in 0..APPS.len() {
+            let rate = self.rate(app);
+            self.apps[app].rotate_left(1);
+            self.apps[app][WINDOW - 1] = rate;
+            if let Some(net) = self.route(app) {
+                self.networks[net][WINDOW - 1] += rate;
+                self.totals[app][net] += rate;
+            }
+        }
+        self.tick += 1;
     }
 }
 
@@ -50,9 +104,9 @@ mod tests {
         let mut demo = Demo::default();
         demo.online[0] = false;
         demo.advance();
-        assert_eq!(demo.rate(1), 0);
-        assert_eq!(demo.downloaded[1], [0; 3]);
-        assert!(demo.downloaded[3][1] > 0);
+        assert_eq!(demo.rate(1), Traffic::default());
+        assert_eq!(demo.totals[1], [Traffic::default(); 3]);
+        assert!(demo.totals[3][1].down > 0);
         demo.online.fill(false);
         assert_eq!(demo.route(3), None);
     }
@@ -60,10 +114,30 @@ mod tests {
     fn reassignment_preserves_history() {
         let mut demo = Demo::default();
         demo.advance();
-        let old = demo.downloaded[0][1];
+        let old = demo.totals[0][1];
         demo.rules[0] = Some(2);
         demo.advance();
-        assert_eq!(demo.downloaded[0][1], old);
-        assert!(demo.downloaded[0][2] > 0);
+        assert_eq!(demo.totals[0][1], old);
+        assert!(demo.totals[0][2].up > 0);
+    }
+
+    #[test]
+    fn history_tracks_both_directions_and_expires() {
+        let mut demo = Demo::default();
+        let first = demo.network_rate(0);
+        demo.advance();
+        assert_eq!(demo.networks[0][WINDOW - 1], first);
+        let mut sum = Traffic::default();
+        for a in [1, 3, 4] {
+            sum += demo.apps[a][WINDOW - 1];
+        }
+        assert_eq!(first, sum);
+        assert!(sum.up > 0 && sum.down > 0);
+        demo.online[0] = false;
+        for _ in 0..WINDOW {
+            demo.advance()
+        }
+        assert_eq!(demo.networks[0], [Traffic::default(); WINDOW]);
+        assert_eq!(demo.apps[1], demo.networks[0]);
     }
 }

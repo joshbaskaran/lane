@@ -1,4 +1,5 @@
 mod demo;
+mod graph;
 mod ui;
 use gpui::{prelude::*, *};
 use std::{process::ExitCode, time::Duration};

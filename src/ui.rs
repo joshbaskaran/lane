@@ -1,4 +1,8 @@
 use crate::demo::{APPS, Demo, NETWORKS};
+use crate::{
+    demo::Traffic,
+    graph::{graph, values},
+};
 use gpui::{prelude::*, *};
 const PAGES: [&str; 6] = [
     "Overview",
@@ -11,7 +15,7 @@ const PAGES: [&str; 6] = [
 const PANEL: u32 = 0x181b1e;
 const ACCENT: u32 = 0x2dd4bf;
 const MUTED: u32 = 0x9ba4ae;
-const BLUE: u32 = 0x60a5fa;
+
 #[derive(Default)]
 pub struct Dashboard {
     pub demo: Demo,
@@ -39,34 +43,56 @@ fn control(
 }
 
 impl Render for Dashboard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = window.viewport_size().width < px(980.);
+        let compact = self.compact || narrow;
         let mut nav = div()
             .flex()
             .flex_col()
             .gap_2()
+            .flex_shrink_0()
+            .border_r_1()
+            .border_color(rgb(0x292e33))
             .bg(rgb(PANEL))
             .p_3()
-            .w(px(if self.compact { 72. } else { 192. }))
+            .w(px(if compact { 72. } else { 192. }))
             .child(
-                control(
-                    "collapse",
-                    if self.compact {
-                        "»"
-                    } else {
-                        "Lane                  «"
-                    },
-                    true,
-                )
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.compact = !s.compact;
-                    cx.notify()
-                })),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .mb_4()
+                    .when(!compact, |d| {
+                        d.child(
+                            div()
+                                .text_xl()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Lane"),
+                        )
+                    })
+                    .when(narrow, |d| {
+                        d.child(div().px_3().text_color(rgb(ACCENT)).child("◈"))
+                    })
+                    .when(!narrow, |d| {
+                        d.child(
+                            control("collapse", if compact { "»" } else { "«" }, true).on_click(
+                                cx.listener(|s, _, _, cx| {
+                                    s.compact = !s.compact;
+                                    cx.notify()
+                                }),
+                            ),
+                        )
+                    }),
             );
         for (i, label) in PAGES.iter().enumerate() {
             nav = nav.child(
                 control(
                     ("page", i),
-                    if self.compact { &label[..1] } else { label },
+                    if compact {
+                        ["◫", "▦", "◎", "↕", "≡", "⚙"][i]
+                    } else {
+                        label
+                    },
                     self.page == i,
                 )
                 .on_click(cx.listener(move |s, _, _, cx| {
@@ -76,6 +102,7 @@ impl Render for Dashboard {
                 })),
             );
         }
+        let live = !self.hide_rates && self.page != 3;
         let mut body = div()
             .id("body")
             .flex_1()
@@ -97,18 +124,40 @@ impl Render for Dashboard {
                     .child(
                         div()
                             .text_color(rgb(ACCENT))
-                            .child("DEMO   /   Simulated traffic"),
+                            .child("●   Demo   ·   Simulated traffic"),
                     ),
             );
+        if live && self.page != 5 {
+            body = body.child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .mb_3()
+                    .child("Last 60 seconds")
+                    .child(
+                        div()
+                            .text_color(rgb(crate::graph::DOWN))
+                            .child("↓ Download above"),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(crate::graph::UP))
+                            .child("↑ Upload below"),
+                    )
+                    .child("Independent scales"),
+            );
+        }
         if matches!(self.page, 0 | 2 | 3) {
             let mut cards = div().flex().gap_3().mb_6();
             for (n, name) in NETWORKS.iter().enumerate() {
                 let up = self.demo.online[n];
-                let speed: u64 = (0..APPS.len())
-                    .filter(|a| self.demo.route(*a) == Some(n))
-                    .map(|a| self.demo.rate(a))
-                    .sum();
-                let total: u64 = self.demo.downloaded.iter().map(|row| row[n]).sum();
+                let speed = self.demo.network_rate(n);
+                let mut total = Traffic::default();
+                for row in self.demo.totals {
+                    total += row[n];
+                }
                 cards = cards.child(
                     div()
                         .flex_1()
@@ -116,6 +165,8 @@ impl Render for Dashboard {
                         .flex_col()
                         .gap_2()
                         .rounded_lg()
+                        .border_1()
+                        .border_color(rgb(0x2b3036))
                         .bg(rgb(PANEL))
                         .p_4()
                         .child(div().text_lg().child(*name))
@@ -124,13 +175,15 @@ impl Render for Dashboard {
                                 .text_color(rgb(if up { ACCENT } else { 0xf87171 }))
                                 .child(if up { "●  Connected" } else { "○  Offline" }),
                         )
-                        .when(!self.hide_rates || self.page == 3, |d| {
-                            d.child(div().text_color(rgb(BLUE)).child(if self.page == 3 {
-                                format!("{:.2} MB", total as f64 / 1000.)
-                            } else {
-                                format!("↓ {speed} KB/s")
-                            }))
+                        .when(live, |d| {
+                            d.child(graph(
+                                &self.demo.networks[n],
+                                speed,
+                                if self.page == 2 { 140. } else { 64. },
+                            ))
+                            .child(values(speed, true))
                         })
+                        .when(self.page == 3, |d| d.child(values(total, false)))
                         .when(self.page != 3, |d| {
                             d.child(
                                 control(
@@ -155,9 +208,9 @@ impl Render for Dashboard {
                 control(
                     "rates",
                     if self.hide_rates {
-                        "Show live speeds"
+                        "Show live traffic"
                     } else {
-                        "Hide live speeds"
+                        "Hide live traffic"
                     },
                     true,
                 )
@@ -168,7 +221,7 @@ impl Render for Dashboard {
             );
         } else if self.page != 2 {
             body = body.child(div().mb_3().text_color(rgb(MUTED)).child(match self.page {
-                3 => "DOWNLOADED THIS SESSION",
+                3 => "SESSION TOTALS   ·   ↓ Downloaded    ↑ Uploaded",
                 4 => "STRICT ASSIGNMENTS",
                 _ => "ACTIVE APPLICATIONS",
             }));
@@ -185,10 +238,23 @@ impl Render for Dashboard {
                     .rounded_md()
                     .mb_1()
                     .bg(rgb(PANEL))
-                    .child(div().flex_1().child(*name));
+                    .hover(|d| d.bg(rgb(0x1e2328)))
+                    .child(
+                        div()
+                            .w(px(95.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(*name)
+                            .when(self.page != 3 && self.demo.route(a).is_none(), |d| {
+                                d.child(div().text_xs().text_color(rgb(0xf87171)).child("Blocked"))
+                            }),
+                    )
+                    .when(!live, |d| d.child(div().flex_1()));
                 if self.page == 3 {
-                    let total: u64 = self.demo.downloaded[a].iter().sum();
-                    row = row.child(format!("{:.2} MB", total as f64 / 1000.));
+                    let mut total = Traffic::default();
+                    for sample in self.demo.totals[a] {
+                        total += sample
+                    }
+                    row = row.child(div().w(px(215.)).child(values(total, false)));
                 } else {
                     row = row.child(
                         control(
@@ -196,20 +262,20 @@ impl Render for Dashboard {
                             format!("{}  ▾", rule.map_or("System default", |i| NETWORKS[i])),
                             self.editing == Some(a),
                         )
+                        .w(px(148.))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.editing = if s.editing == Some(a) { None } else { Some(a) };
                             cx.notify()
                         })),
                     );
-                    if self.demo.route(a).is_none() {
-                        row = row.child(div().text_color(rgb(0xf87171)).child("Blocked"))
-                    } else if !self.hide_rates {
-                        row = row.child(
-                            div()
-                                .w(px(112.))
-                                .text_color(rgb(BLUE))
-                                .child(format!("↓ {} KB/s", self.demo.rate(a))),
-                        )
+                    if live {
+                        let rate = self.demo.rate(a);
+                        row = row.child(div().flex_1().min_w(px(88.)).child(graph(
+                            &self.demo.apps[a],
+                            rate,
+                            if self.page == 1 { 70. } else { 36. },
+                        )));
+                        row = row.child(div().w(px(189.)).child(values(rate, true)));
                     }
                 }
                 body = body.child(row);
