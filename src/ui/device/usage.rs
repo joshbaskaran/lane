@@ -8,6 +8,7 @@ pub(super) struct Usage {
     pub history: History,
     period: i64,
     confirm: bool,
+    limits: bool,
 }
 impl Usage {
     pub fn new() -> Self {
@@ -15,6 +16,7 @@ impl Usage {
             history: History::open(),
             period: 1,
             confirm: false,
+            limits: false,
         }
     }
 }
@@ -51,6 +53,58 @@ impl Device {
             }
         }
         history.sample(readings);
+    }
+
+    fn limit_panel(&self, cx: &mut Context<Self>) -> Div {
+        let history = &self.usage.history;
+        let names = self
+            .links
+            .iter()
+            .filter(|l| !l.info.internal)
+            .map(|l| &l.info.name)
+            .chain(history.limits().keys())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .bg(rgb(PANEL))
+            .child("Daily alerts · Download + upload since midnight UTC")
+            .child(div().text_xs().text_color(rgb(MUTED)).child(
+                "Only recorded bytes count. Alerts appear in This device and never change routing.",
+            ));
+        for (i, name) in names.into_iter().enumerate() {
+            let selected = history.limits().get(name).copied().unwrap_or_default();
+            let mut row = div().flex().flex_wrap().items_center().gap_2().child(
+                div()
+                    .flex_1()
+                    .child(format!("{}  ·  {}", name, size(history.used(name)))),
+            );
+            for (j, (mb, title)) in [
+                (0, "Off"),
+                (100, "100 MB"),
+                (1000, "1 GB"),
+                (5000, "5 GB"),
+                (10000, "10 GB"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let link = name.clone();
+                row = row.child(
+                    control(("daily-limit", i * 5 + j), title, selected == mb).on_click(
+                        cx.listener(move |s, _, _, cx| {
+                            s.usage.history.limit(link.clone(), mb);
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            panel = panel.child(row);
+        }
+        panel
     }
 
     pub(super) fn usage_panel(&self, cx: &mut Context<Self>) -> Div {
@@ -103,7 +157,7 @@ impl Device {
             control(
                 "clear-live",
                 if self.usage.confirm {
-                    "Confirm deletion"
+                    "Delete totals and alerts"
                 } else {
                     "Delete history"
                 },
@@ -132,10 +186,16 @@ impl Device {
         } else {
             "Recording off"
         };
-        body=body.child(div().bg(rgb(PANEL)).rounded_lg().p_4()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(status))
-            .child(div().mt_1().mb_3().text_color(rgb(MUTED)).child("Saves network names, GUI launch names and daily bytes while This device is open. Shorter retention deletes older days."))
-            .child(settings));
+        let notice = "Saves network names, GUI launch names and daily bytes while This device is open. Shorter retention deletes older days.";
+        body = body.child(
+            div()
+                .bg(rgb(PANEL))
+                .rounded_lg()
+                .p_4()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(status))
+                .child(div().mt_1().mb_3().text_color(rgb(MUTED)).child(notice))
+                .child(settings),
+        );
         let mut ranges = div().flex().gap_2().items_center().flex_wrap();
         for n in [1, 7, 30, 90].into_iter().filter(|n| *n <= keep) {
             ranges = ranges.child(
@@ -162,9 +222,34 @@ impl Device {
                     .child("UTC · Includes today"),
             ),
         );
+        body = body.child(
+            div().flex().child(
+                control(
+                    "usage-limits",
+                    if self.usage.limits {
+                        "Hide daily alerts"
+                    } else {
+                        "Daily alerts"
+                    },
+                    self.usage.limits,
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.usage.limits = !s.usage.limits;
+                    cx.notify();
+                })),
+            ),
+        );
+        if self.usage.limits {
+            body = body.child(self.limit_panel(cx));
+        }
         let totals = history.totals(self.usage.period);
         if totals.is_empty() {
-            return body.child(div().p_4().rounded_lg().bg(rgb(PANEL)).child(if enabled{"No bytes recorded in this period yet."}else{"Start recording to save real network totals on this device. Demo history stays separate."}));
+            let empty = if enabled {
+                "No bytes recorded in this period yet."
+            } else {
+                "Start recording to save real network totals on this device. Demo history stays separate."
+            };
+            return body.child(div().p_4().rounded_lg().bg(rgb(PANEL)).child(empty));
         }
         body = body
             .child("Network interfaces")
@@ -173,7 +258,10 @@ impl Device {
         ));
         for apps in [false, true] {
             if apps {
-                body=body.child("Lane applications").child(div().text_color(rgb(MUTED)).child("Private interface traffic by executable and network. These bytes overlap network totals."));
+                let note = "Private interface traffic by executable and network. These bytes overlap network totals.";
+                body = body
+                    .child("Lane applications")
+                    .child(div().text_color(rgb(MUTED)).child(note));
             }
             let mut rows = totals
                 .iter()

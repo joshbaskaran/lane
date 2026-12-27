@@ -502,6 +502,7 @@ impl Device {
 impl Render for Device {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut tabs = div().flex().flex_wrap().items_center().gap_2().my_4();
+        let alerts = self.usage.history.warnings();
         let active = self.plans.read(cx).active_count();
         for (i, label) in ["Networks", "Applications", "Routing lab", "Usage"]
             .into_iter()
@@ -623,6 +624,12 @@ impl Render for Device {
                 )
             })
             .child(tabs)
+            .when(!alerts.is_empty(), |d| {
+                d.child(div().mb_2().text_color(rgb(0xf3c978)).child(format!(
+                    "Daily usage alert · {} reached the selected limit",
+                    alerts.join(", ")
+                )))
+            })
             .child(
                 div()
                     .id(("inventory", self.tab))

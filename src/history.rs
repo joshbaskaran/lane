@@ -23,6 +23,7 @@ type Rows = BTreeMap<(i64, Key), [u64; 2]>;
 #[derive(Default)]
 struct Ledger {
     days: Rows,
+    limits: BTreeMap<String, i64>,
     previous: BTreeMap<Key, (u64, [u64; 2])>,
     enabled: bool,
     keep: i64,
@@ -30,14 +31,24 @@ struct Ledger {
 
 enum Change {
     Settings(bool, i64),
+    Limit(String, i64),
     Clear,
     Sample(i64, Rows),
 }
 
 impl Ledger {
+    fn used(&self, link: &str, day: i64) -> u64 {
+        self.days
+            .iter()
+            .filter(|((d, k), _)| *d == day && k.app.is_empty() && k.link == link)
+            .fold(0u64, |sum, (_, b)| {
+                sum.saturating_add(b[0]).saturating_add(b[1])
+            })
+    }
     fn load(db: &Connection, day: i64) -> Result<Self> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY, enabled INTEGER, keep INTEGER);
         INSERT OR IGNORE INTO preferences VALUES(1,0,30);
+        CREATE TABLE IF NOT EXISTS limits(link TEXT PRIMARY KEY, mb INTEGER CHECK(mb>0));
         CREATE TABLE IF NOT EXISTS usage(day INTEGER, link TEXT, kind TEXT, app TEXT, rx INTEGER, tx INTEGER, PRIMARY KEY(day,link,kind,app));")?;
         let (enabled, keep) =
             db.query_row("SELECT enabled,keep FROM preferences WHERE id=1", [], |r| {
@@ -70,7 +81,12 @@ impl Ledger {
                 ))
             })?
             .collect::<rusqlite::Result<Rows>>()?;
+        let limits = db
+            .prepare("SELECT link,mb FROM limits")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
         Ok(Self {
+            limits,
             days,
             enabled,
             keep,
@@ -119,7 +135,18 @@ fn save(db: &mut Connection, change: Change) -> Result<()> {
                 params![enabled, keep],
             )?;
         }
+        Change::Limit(link, mb) => {
+            if mb == 0 {
+                tx.execute("DELETE FROM limits WHERE link=?", [link])?;
+            } else {
+                tx.execute(
+                    "INSERT OR REPLACE INTO limits VALUES(?,?)",
+                    params![link, mb],
+                )?;
+            }
+        }
         Change::Clear => {
+            tx.execute("DELETE FROM limits", [])?;
             tx.execute("DELETE FROM usage", [])?;
         }
         Change::Sample(date, rows) => {
@@ -240,7 +267,29 @@ impl History {
     pub fn clear(&mut self) {
         self.reset();
         self.ledger.days.clear();
+        self.ledger.limits.clear();
         self.send(Change::Clear);
+    }
+    pub fn limit(&mut self, link: String, mb: i64) {
+        if mb == 0 {
+            self.ledger.limits.remove(&link);
+        } else {
+            self.ledger.limits.insert(link.clone(), mb);
+        }
+        self.send(Change::Limit(link, mb));
+    }
+    pub fn limits(&self) -> &BTreeMap<String, i64> {
+        &self.ledger.limits
+    }
+    pub fn used(&self, link: &str) -> u64 {
+        self.ledger.used(link, today())
+    }
+    pub fn warnings(&self) -> Vec<&str> {
+        self.limits()
+            .iter()
+            .filter(|(name, mb)| self.used(name) >= (**mb as u64).saturating_mul(1_000_000))
+            .map(|(name, _)| name.as_str())
+            .collect()
     }
     pub fn totals(&self, period: i64) -> BTreeMap<&Key, [u64; 2]> {
         let day = today();
@@ -320,7 +369,16 @@ mod tests {
         let l = Ledger::load(&db, day)?;
         assert!(!l.enabled);
         assert_eq!(l.days.values().copied().collect::<Vec<_>>(), vec![[40, 60]]);
+        save(&mut db, Change::Limit("eth".into(), 100))?;
+        let mut reopened = Ledger::load(&db, day)?;
+        assert_eq!(reopened.limits["eth"], 100);
+        let mut app = read(1, 0, 0).remove(0).key;
+        app.app = "editor".into();
+        reopened.days.insert((day, app), [100, 300]);
+        assert_eq!(reopened.used("eth", day), 100);
+        assert_eq!(reopened.used("eth", day + 1), 0);
         save(&mut db, Change::Clear)?;
+        assert!(Ledger::load(&db, day)?.limits.is_empty());
         assert!(Ledger::load(&db, day)?.days.is_empty());
         Ok(())
     }

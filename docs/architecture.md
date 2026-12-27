@@ -121,3 +121,11 @@ A foreground supervisor starts an unshare namespace owner and attaches pasta to 
 Before installing any rules the guest checks for one-entry non-host user and group mappings, a changed network namespace inode and a private lane0 tap. nft reads a fixed default-drop output filter with parsed numeric DNS addresses. The lab applies the same filter to an isolated dummy and checks both families. Bubblewrap creates private PID, IPC, user and mount namespaces, restores the desktop UID and GID, drops capabilities and supplies private resolver files from anonymous memory. The application can access user files. Sharing desktop sockets and files does not prevent an application delegating work to host processes.
 
 This backend uses rootless helpers already available on the development machine. The privileged service and Polkit installer are deferred. See [recovery](host-recovery.md) and [launch limitations](../README.md#launch-on-a-real-network-experimental).
+
+### M9 accounting
+
+The live Usage view owns a single writer lock and a separate SQLite database. Recording defaults off. A worker commits changed daily totals, preferences, retention and alert settings in order. Closing the view drains the queue. Collection covers consecutive samples while the view is open. A delta belongs to the UTC day of its ending sample. Reducing retention prunes old rows immediately. Alerts use recorded receive plus transmit bytes by interface name and reset at UTC midnight.
+
+Device readings exclude internal interfaces. Missing counters, a changed index, a reset or a feed switch establish a new baseline. The supervisor reads lane0 from the guest namespace owner's procfs network table and reports cumulative bytes over its private GUI channel. Each attachment starts a new counter generation. History records the executable basename and link name. Launch totals include descendants, protocol traffic and attempted sends. Short launches or traffic near a transition can be missed.
+
+Physical, tunnel and guest counters measure different layers. Device totals include traffic without a known app. Subtracting guest bytes cannot reliably identify unattributed bytes or encryption overhead. Lane shows these measurements separately and does not infer an exact residual.
