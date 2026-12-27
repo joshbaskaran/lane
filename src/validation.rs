@@ -1,6 +1,7 @@
 //! Runs only in the single-threaded CLI process, before starting GPUI or IPC.
 //! No host interface names, targets or commands are accepted.
 mod clients;
+mod transparent;
 use crate::routing::{Decision, Policy};
 use nix::{
     sched::{CloneFlags, unshare},
@@ -49,6 +50,10 @@ impl Lab {
         fs::write("/proc/self/setgroups", "deny")?;
         fs::write("/proc/self/uid_map", format!("0 {uid} 1\n"))?;
         fs::write("/proc/self/gid_map", format!("0 {gid} 1\n"))?;
+        Self::empty()
+    }
+
+    fn empty() -> io::Result<Self> {
         let lab = Lab;
         let links = lab.ip(&["-o", "link", "show"])?;
         if links.lines().count() != 1 || !links.contains(": lo:") {
@@ -75,7 +80,7 @@ impl Lab {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
-    fn setup(&self) -> io::Result<()> {
+    fn links(&self) -> io::Result<()> {
         for name in LINKS {
             self.ip(&["link", "add", name, "type", "dummy"])?;
             self.ip(&["link", "set", name, "up"])?;
@@ -84,6 +89,13 @@ impl Lab {
             for (index, name) in LINKS.iter().enumerate() {
                 self.configure(family, index, name)?;
             }
+        }
+        Ok(())
+    }
+
+    fn setup(&self) -> io::Result<()> {
+        self.links()?;
+        for family in ["-4", "-6"] {
             for (mark, primary, policy) in CLIENTS {
                 let mark = mark.to_string();
                 self.ip(&[
@@ -223,7 +235,7 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
     clients::run()?;
     writeln!(
         out,
-        "PASS  Two UDP processes · IPv4 + IPv6 · A → B → A while peer stayed on B"
+        "PASS  Marked UDP · A → B → A while the peer stayed on B"
     )?;
     for family in ["-4", "-6"] {
         check_clients(family, [true, true])?;
@@ -263,5 +275,10 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
         lab.configure(family, 0, LINKS[0])?;
         check_clients(family, [true, true])?;
     }
-    writeln!(out, "PASS  Recovery · primary restored for new UDP sockets")
+    writeln!(out, "PASS  Recovery · primary restored for new UDP sockets")?;
+    transparent::run().map_err(|e| fail(format!("Launch isolation: {e}")))?;
+    writeln!(
+        out,
+        "PASS  Unmarked UDP · app and child switched, blocked and recovered on IPv4 + IPv6"
+    )
 }

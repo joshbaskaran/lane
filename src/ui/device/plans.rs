@@ -335,7 +335,24 @@ impl Device {
             Check::Finished { success: true, .. } => ("Passed  ·  Run again", ACCENT),
             Check::Finished { success: false, .. } => ("Incomplete  ·  Retry", 0xfbbf24),
         };
-        let explanation = "Two test processes send UDP to the same destination. One switches links while the other stays on link B.";
+        let summary = match &plans.check {
+            Check::Idle => {
+                "Compare marked sockets with ordinary UDP from two isolated launches.".to_owned()
+            }
+            Check::Running => "Checking IPv4 and IPv6 on disposable links…".to_owned(),
+            Check::Finished { lines, success } => {
+                let passed = lines
+                    .iter()
+                    .filter(|line| line.starts_with("PASS  "))
+                    .count();
+                let status = if *success {
+                    "Complete"
+                } else {
+                    "Stopped early"
+                };
+                format!("{status}  ·  {passed} checks passed")
+            }
+        };
         let mut card = div()
             .bg(rgb(PANEL))
             .border_1()
@@ -355,17 +372,21 @@ impl Device {
                             .on_click(cx.listener(|s, _, _, cx| s.plans.update(cx, Plans::run))),
                     ),
             )
-            .child(div().text_color(rgb(MUTED)).mt_2().child(explanation))
-            .child(div().mt_2().text_sm().text_color(rgb(0xfbbf24)).child(
-                "Lab results apply only to test sockets. Your apps and drafts are untouched.",
-            ));
+            .child(div().text_color(rgb(MUTED)).mt_2().child(summary))
+            .child(
+                div()
+                    .mt_2()
+                    .text_sm()
+                    .text_color(rgb(MUTED))
+                    .child("Lab only · No desktop apps are launched or rerouted."),
+            );
         if let Check::Finished { lines, .. } = &plans.check {
             for line in lines {
                 let (text, color) = match line.strip_prefix("PASS  ") {
                     Some(text) => (format!("✓   {text}"), ACCENT),
                     None => (line.clone(), 0xfbbf24),
                 };
-                card = card.child(div().mt_2().text_xs().text_color(rgb(color)).child(text));
+                card = card.child(div().mt_2().text_sm().text_color(rgb(color)).child(text));
             }
         }
         let mut body = div()

@@ -44,7 +44,7 @@ Run `cargo run --locked -- validate-routing` as an ordinary Linux user with ipro
 
 The test creates two disconnected dummy links. Four cooperating UDP clients set socket marks that select policy rules. Strict and priority rules terminate with unreachable after exhausting their tables. Fallback permits the main table. The test compares source addresses and transmit counters with the shared policy model, exercises per-client reassignment and rollback, removes IPv6 routes, drops a link and restores it. The namespace and routes disappear on process exit, including early failures. Interrupting the check requires no host route cleanup.
 
-This validates new marked sockets only. Production needs trusted process attribution, existing socket handling, TCP, DNS, LAN and localhost checks, failure recovery and explicit authorization before host enforcement.
+These checks validate new marked sockets only. Production needs trusted process attribution, existing socket handling, TCP, DNS, LAN and localhost checks, failure recovery and explicit authorization before host enforcement.
 
 ### Two-process fixture
 
@@ -52,4 +52,12 @@ Two direct children of the single-threaded validator run the same executable. Ea
 
 The parent sets SO_MARK before acknowledging the socket. Each child connects and sends to the same target in turn. The parent checks the shared socket's source address and the expected link's TX counter. The selected child moves A → B → A while its peer stays on B. Closing the channels stops the workers.
 
-This requires trusted fixture code. Credentials identify the sender at handoff and cannot establish who created or later uses a descriptor. Executable sampling cannot prevent subsequent exec or a client changing its own mark. Transparent classification for arbitrary applications remains open.
+This requires trusted fixture code. Credentials identify the sender at handoff and cannot establish who created or later uses a descriptor. Executable sampling cannot prevent subsequent exec or a client changing its own mark. The separate launch fixture below removes the handoff requirement.
+
+### Transparent routing at launch
+
+After the marked tests, Lane creates two fresh network namespaces inside the disposable user namespace. Each has its own dummy links A and B. Lane retains namespace descriptors and uses setns only on these descriptors. Each launch runs stock Bash via setpriv with an empty environment, an empty capability bounding set and no new privileges. The shell performs ordinary /dev/udp writes. It receives no route selection, marks or Lane socket protocol. A subshell exercises inheritance.
+
+The launch namespace defines the application group. This keeps identical executables independent without trusting labels or looking up PIDs. For each family a rule selects table 103, followed by a terminal unreachable rule and then a working main default on B. Lane changes only the selected namespace's table through A, B, missing and A. Each probe requires a successful write and one TX increment on the chosen link alone, or a failed write and no increments when blocked. The peer stays on B and the other address family stays on A.
+
+Closing the input pipes ends the shells. Process exit releases the anonymous namespaces and dummy links. No persistent mounts, host routes, cgroups or firewall changes are involved. This tests new sockets created inside a launch group. It cannot classify an existing desktop process, separate a helper from its group, or contain a socket passed from elsewhere. Real network connectivity and DNS remain untested.
