@@ -100,6 +100,9 @@ fn start_guest(program: &OsStr, tail: &[OsString], alias: IpAddr) -> io::Result<
         .arg(alias.to_string())
         .arg(program)
         .args(tail);
+    if std::env::var_os("LANE_REPORT").is_some() {
+        cmd.env_remove("LANE_REPORT").stdout(Stdio::null());
+    }
     let mut guest = spawn(&mut cmd)?;
     let path = format!("/proc/{}/ns/net", guest.0.id());
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -111,6 +114,18 @@ fn start_guest(program: &OsStr, tail: &[OsString], alias: IpAddr) -> io::Result<
             return Err(fail("Could not create guest namespace"));
         }
         thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// Only the supervisor writes to the GUI datagram socket. The launch
+// continues independently if the window closes and the receiver disappears.
+fn report(pin: Option<&Pin>) {
+    if std::env::var_os("LANE_REPORT").is_some()
+        && let Ok(bytes) = serde_json::to_vec(&pin)
+    {
+        use std::io::Write;
+        let _ = io::stdout().lock().write_all(&bytes);
+        let _ = io::stdout().flush();
     }
 }
 
@@ -142,7 +157,8 @@ pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
     .map_err(io::Error::other)?;
     let mut guest = start_guest(program, tail, alias)?;
     let mut current = Some(attach(&guest, link, alias, server)?);
-    eprintln!("Lane: connected via {}", link.name);
+    report(current.as_ref().map(|active| &active.pin));
+    eprintln!("Lane: attached to {}", link.name);
     loop {
         thread::sleep(POLL);
         if let Some(status) = guest.0.try_wait()? {
@@ -158,6 +174,7 @@ pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
             continue;
         }
         if current.take().is_some() {
+            report(None);
             eprintln!("Lane: blocked · uplink lost or changed");
         }
         let Some(link) = next else {
@@ -173,7 +190,8 @@ pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
         match result {
             Ok(active) => {
                 current = Some(active);
-                eprintln!("Lane: connected via {}", link.name);
+                report(current.as_ref().map(|active| &active.pin));
+                eprintln!("Lane: attached to {}", link.name);
             }
             Err(e) => {
                 eprintln!("Lane: blocked · {e}");

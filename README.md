@@ -28,7 +28,7 @@ Wayland, PipeWire and PulseAudio sockets are shared when available. The private 
 
 Open **This device → Applications → Installed**. Select a closed native application, choose a network, then use **Review real launch**. Check the executable and policy before choosing **Start application**. The GUI runs a matching system desktop executable under /usr/bin without arguments. The CLI supports additional paths and arguments. Flatpak, shared launchers and custom desktop files are preview-only in the GUI.
 
-The **Routing lab** lists active launchers separately from drafts. The network label identifies the requested interface, not proof of connectivity or a traffic counter. Save work and close the application normally. **Stop** asks for confirmation before terminating the launch group. Closing Lane leaves launched applications running and a new Lane window cannot recover those controls.
+The **Routing lab** lists active launchers separately from drafts. The network label follows the attached primary or backup and shows Blocked during outages. Attachment does not prove internet access. Save work and close the application normally. **Stop** asks for confirmation before terminating the launch group. Closing Lane leaves launched applications running and a new Lane window cannot recover those controls.
 
 ## Inspect this device
 

@@ -1,6 +1,16 @@
 //! A launch is distinct from its editable draft. Only the monitor holding
 //! the unreaped child can terminate its private process group.
 use super::*;
+use crate::launch::policy::{Pin, Selection};
+use std::os::{fd::OwnedFd, unix::net::UnixDatagram};
+
+fn status_label(selection: &Selection, pin: Option<Pin>) -> String {
+    match pin {
+        Some(p) if Some(&p) == selection.primary.as_ref() => format!("Primary · {}", p.name),
+        Some(p) if Some(&p) == selection.backup.as_ref() => format!("Backup · {}", p.name),
+        _ => "Blocked".into(),
+    }
+}
 use crate::discovery::applications::Catalog;
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::{
@@ -15,7 +25,7 @@ use std::{
 pub(super) enum Session {
     Starting,
     Active {
-        target: Target,
+        label: String,
         stop: mpsc::Sender<()>,
         confirm: bool,
     },
@@ -74,7 +84,11 @@ fn checked_launch(key: &Identity, plan: &Plan) -> io::Result<crate::launch::Prep
         Policy::Backup(b) => Some(b),
         _ => None,
     }) {
-        if target.name == launch.interface && target.index != Some(launch.index) {
+        if [&launch.selection.primary, &launch.selection.backup]
+            .into_iter()
+            .flatten()
+            .any(|pin| pin.name == target.name && target.index != Some(pin.index))
+        {
             return Err(invalid(
                 "Network identity changed. Select the interface again.",
             ));
@@ -96,23 +110,32 @@ fn supervise(
     events: &async_channel::Sender<Session>,
 ) -> io::Result<String> {
     let (stop, requests) = mpsc::channel();
+    let (reports, writer) = UnixDatagram::pair()?;
+    reports.set_nonblocking(true)?;
+    writer.set_nonblocking(true)?;
     let mut child = launch
         .command
         .process_group(0)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .env("LANE_REPORT", "1")
+        .stdout(Stdio::from(OwnedFd::from(writer)))
         .stderr(Stdio::null())
         .spawn()?;
-    let target = Target {
-        name: launch.interface,
-        index: Some(launch.index),
+    let send = |label| {
+        let _ = events.send_blocking(Session::Active {
+            label,
+            stop: stop.clone(),
+            confirm: false,
+        });
     };
-    let _ = events.send_blocking(Session::Active {
-        target,
-        stop,
-        confirm: false,
-    });
+    send("Connecting…".into());
     loop {
+        let mut buf = [0; 512];
+        while let Ok(size) = reports.recv(&mut buf) {
+            if let Ok(pin) = serde_json::from_slice(&buf[..size]) {
+                send(status_label(&launch.selection, pin));
+            }
+        }
         if let Some(status) = child.try_wait()? {
             return Ok(if status.success() {
                 "Session ended".into()
@@ -146,7 +169,7 @@ impl Plans {
     pub(in crate::ui::device) fn active_label(&self, key: &Identity) -> Option<String> {
         match self.sessions.get(key)? {
             Session::Starting => Some("Starting…".into()),
-            Session::Active { target, .. } => Some(format!("Launch · {}", target.name)),
+            Session::Active { label, .. } => Some(label.clone()),
             Session::Ended(_) => None,
         }
     }
@@ -175,9 +198,18 @@ impl Plans {
             return;
         }
         cx.spawn(async move |weak, cx| {
-            while let Ok(update) = updates.recv().await {
+            while let Ok(mut update) = updates.recv().await {
                 if weak
                     .update(cx, |s, cx| {
+                        if let (
+                            Some(Session::Active {
+                                confirm: previous, ..
+                            }),
+                            Session::Active { confirm, .. },
+                        ) = (s.sessions.get(&key), &mut update)
+                        {
+                            *confirm = *previous;
+                        }
                         s.sessions.insert(key.clone(), update);
                         cx.notify();
                     })
@@ -236,7 +268,7 @@ impl Device {
             let policy = match &plan.policy {
                 Policy::Strict => format!("{} only", plan.primary.name),
                 Policy::Backup(link) => format!("{} or backup {}", plan.primary.name, link.name),
-                Policy::Fallback => format!("{} or the system default", plan.primary.name),
+                Policy::Fallback => format!("{} or the startup default", plan.primary.name),
             };
             let warning = "Experimental · Real network and file access. Restricted LAN and desktop services. Private DNS settings.";
             panel
@@ -264,17 +296,10 @@ impl Device {
         let plans = self.plans.read(cx);
         let mut body = div();
         for (i, (key, session)) in plans.sessions.iter().enumerate() {
-            let Session::Active {
-                target, confirm, ..
-            } = session
-            else {
+            let Session::Active { label, confirm, .. } = session else {
                 continue;
             };
             let id = key.clone();
-            let live = self
-                .links
-                .iter()
-                .any(|l| Target::from(&l.info) == *target && l.info.running && l.info.up);
             let mut row = div()
                 .mb_3()
                 .p_3()
@@ -300,16 +325,18 @@ impl Device {
             }
             let detail = if *confirm {
                 "Unsaved work may be lost. Click again to stop."
-            } else if live {
-                "Launcher running · Close the app normally to finish."
+            } else if label == "Blocked" {
+                "App open · Waiting for an authorized link. Replaced devices require a new launch."
+            } else if label == "Connecting…" {
+                "Preparing private network…"
             } else {
-                "Link unavailable or changed · Close and relaunch."
+                "Launcher running · Close the app normally to finish."
             };
             body = body.child(
                 row.child(
                     div()
                         .flex_1()
-                        .child(format!("{}  ·  {}", key.label(), target.name))
+                        .child(format!("{}  ·  {}", key.label(), label))
                         .child(div().text_xs().text_color(rgb(MUTED)).child(detail)),
                 )
                 .child(
@@ -341,6 +368,25 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::{Catalog, Identity, Path, Plans, Session, Target, mpsc, supported};
+    use super::{Pin, Selection, status_label};
+
+    #[test]
+    fn reports_only_label_pinned_links() {
+        let pin = Pin {
+            name: "wifi".into(),
+            index: 4,
+        };
+        let policy = Selection {
+            primary: None,
+            backup: Some(pin.clone()),
+        };
+        assert_eq!(status_label(&policy, Some(pin.clone())), "Backup · wifi");
+        assert_eq!(status_label(&policy, None), "Blocked");
+        assert_eq!(
+            status_label(&policy, Some(Pin { index: 5, ..pin })),
+            "Blocked"
+        );
+    }
 
     #[test]
     fn stop_reaps_only_the_managed_group() {
@@ -349,14 +395,16 @@ mod tests {
         command.arg("5");
         let launch = crate::launch::Prepared {
             command,
-            interface: "test".into(),
-            index: 1,
+            selection: Selection {
+                primary: None,
+                backup: None,
+            },
         };
         let worker = std::thread::spawn(move || super::supervise(launch, &events));
-        let Session::Active { stop, target, .. } = updates.recv_blocking().unwrap() else {
+        let Session::Active { stop, label, .. } = updates.recv_blocking().unwrap() else {
             panic!("missing launch event")
         };
-        assert_eq!(target.name, "test");
+        assert_eq!(label, "Connecting…");
         stop.send(()).unwrap();
         assert_eq!(worker.join().unwrap().unwrap(), "Session stopped");
     }
@@ -369,10 +417,7 @@ mod tests {
         state.sessions.insert(
             key.clone(),
             Session::Active {
-                target: Target {
-                    name: "wifi".into(),
-                    index: Some(3),
-                },
+                label: "Primary · wifi".into(),
                 stop,
                 confirm: false,
             },
@@ -387,7 +432,7 @@ mod tests {
         );
         assert_eq!(state.active_count(), 1);
         assert_eq!(state.primary(&key), Some("eth0"));
-        assert_eq!(state.active_label(&key).as_deref(), Some("Launch · wifi"));
+        assert_eq!(state.active_label(&key).as_deref(), Some("Primary · wifi"));
         state.drafts.remove(&key);
         assert!(state.active_label(&key).is_some());
         state

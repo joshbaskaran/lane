@@ -113,8 +113,7 @@ fn resolver_setting(setting: &str, interface: &str) -> io::Result<String> {
 
 pub(crate) struct Prepared {
     pub command: Command,
-    pub interface: String,
-    pub index: u32,
+    pub selection: policy::Selection,
 }
 
 pub(crate) fn prepare(args: &[OsString]) -> io::Result<Prepared> {
@@ -172,11 +171,7 @@ pub(crate) fn prepare(args: &[OsString]) -> io::Result<Prepared> {
     if nix::net::if_::if_nametoindex(interface) != Ok(index) {
         return Err(fail("Interface changed during launch. Try again."));
     }
-    Ok(Prepared {
-        command,
-        interface: interface.to_owned(),
-        index,
-    })
+    Ok(Prepared { command, selection })
 }
 
 fn dns_servers(link: &Interface) -> io::Result<Vec<IpAddr>> {

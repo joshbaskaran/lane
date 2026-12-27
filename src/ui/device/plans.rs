@@ -314,11 +314,7 @@ impl Device {
         }
         let id = key.clone();
         body = body
-            .child(
-                div()
-                    .mt_3()
-                    .child("If the primary is unavailable at launch"),
-            )
+            .child(div().mt_3().child("When the primary is unavailable"))
             .child(choices)
             .child(
                 div()
@@ -356,7 +352,10 @@ impl Device {
                 .child("Launch preview · One interface for both families. DNS and reachability are unverified."),
         )
         .child(div().mt_1().text_sm().text_color(rgb(MUTED)).child(
-            "Link changes require a new launch. Existing processes keep their current network.",
+            match plan.policy {
+                Policy::Strict => "Strict blocks on link loss. Use this for VPNs. Silent tunnel failures may go undetected.",
+                Policy::Backup(_) => "Switches automatically and returns to primary. Connections may need to reopen. Backup can leave a VPN.",
+                Policy::Fallback => "System default is selected only at startup. Later default changes are ignored." },
         ))
         .child(self.launch_panel(key, plan, cx))
         .child(
