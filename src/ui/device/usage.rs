@@ -220,6 +220,34 @@ impl Device {
                         .child(div().text_xs().text_color(rgb(MUTED)).child(hint)),
                 ),
         );
+        let outside = history.outside();
+        let text = if history.tcp_failed() {
+            "TCP counters unavailable. Check iproute2 and /proc access."
+        } else {
+            "Records TCP bytes by executable, including local connections."
+        };
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    control(
+                        "outside-apps",
+                        if outside {
+                            "Other apps on"
+                        } else {
+                            "Other apps off"
+                        },
+                        outside,
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.usage.history.set_outside(!outside);
+                        cx.notify();
+                    })),
+                )
+                .child(div().flex_1().text_xs().text_color(rgb(MUTED)).child(text)),
+        );
         let mut ranges = div().flex().gap_2().items_center().flex_wrap();
         for n in [1, 7, 30, 90].into_iter().filter(|n| *n <= keep) {
             ranges = ranges.child(
@@ -280,8 +308,9 @@ impl Device {
             .child(div().text_color(rgb(MUTED)).child(
             "Includes unattributed traffic. A VPN and its underlying link can carry the same data.",
         ));
-        for apps in [false, true] {
-            if apps {
+        for group in ["Device", "Launch", "TCP"] {
+            let apps = group != "Device";
+            if group == "Launch" {
                 let note = "Private interface traffic by executable and network. These bytes overlap network totals.";
                 body = body
                     .child("Lane applications")
@@ -289,15 +318,34 @@ impl Device {
             }
             let mut rows = totals
                 .iter()
-                .filter(|(key, _)| key.app.is_empty() != apps)
+                .filter(|(key, _)| {
+                    if apps {
+                        key.kind == group && !key.app.is_empty()
+                    } else {
+                        key.app.is_empty()
+                    }
+                })
                 .collect::<Vec<_>>();
             rows.sort_by_key(|(_, b)| std::cmp::Reverse(b[0].saturating_add(b[1])));
+            if group == "TCP" {
+                if !outside && rows.is_empty() {
+                    continue;
+                }
+                let note = "Established TCP only. Short or shared connections may be missing.";
+                body = body
+                    .child("Other applications · TCP")
+                    .child(div().text_color(rgb(MUTED)).child(note));
+            }
             if rows.is_empty() {
-                body = body.child(div().p_3().bg(rgb(PANEL)).rounded_lg().child(if apps {
-                    "No measured GUI launches in this period."
-                } else {
-                    "No measured interfaces in this period."
-                }));
+                body = body.child(div().p_3().bg(rgb(PANEL)).rounded_lg().child(
+                    if group == "TCP" {
+                        "No measured TCP connections in this period."
+                    } else if apps {
+                        "No measured GUI launches in this period."
+                    } else {
+                        "No measured interfaces in this period."
+                    },
+                ));
             }
             for (key, &[rx, tx]) in rows {
                 let (title, subtitle) = if apps {

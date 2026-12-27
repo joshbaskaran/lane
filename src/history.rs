@@ -1,5 +1,6 @@
 //! Real counters have a separate database and consent from the simulation.
 pub mod background;
+mod external;
 use crate::storage::{data_dir, today};
 use rusqlite::{Connection, params};
 use std::{collections::BTreeMap, fs::File, os::unix::fs::DirBuilderExt, sync::mpsc, thread};
@@ -28,12 +29,15 @@ struct Ledger {
     previous: BTreeMap<Key, (u64, [u64; 2])>,
     enabled: bool,
     background: bool,
+    outside: bool,
+    tcp: external::Sampler,
     keep: i64,
 }
 
 enum Change {
     Settings(bool, i64),
     Background(bool),
+    Outside(bool),
     Limit(String, i64),
     Clear,
     Sample(i64, Rows),
@@ -51,6 +55,8 @@ impl Ledger {
     fn load(db: &Connection, day: i64) -> Result<Self> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY, enabled INTEGER, keep INTEGER);
         INSERT OR IGNORE INTO preferences VALUES(1,0,30);
+        CREATE TABLE IF NOT EXISTS outside_apps(id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL);
+        INSERT OR IGNORE INTO outside_apps VALUES(1,0);
         CREATE TABLE IF NOT EXISTS collection(id INTEGER PRIMARY KEY, background INTEGER NOT NULL, epoch INTEGER NOT NULL);
         INSERT OR IGNORE INTO collection VALUES(1,0,0);
         CREATE TABLE IF NOT EXISTS limits(link TEXT PRIMARY KEY, mb INTEGER CHECK(mb>0));
@@ -93,7 +99,11 @@ impl Ledger {
         let background = db.query_row("SELECT background FROM collection WHERE id=1", [], |r| {
             r.get(0)
         })?;
+        let outside = db.query_row("SELECT enabled FROM outside_apps WHERE id=1", [], |r| {
+            r.get(0)
+        })?;
         Ok(Self {
+            outside,
             background,
             limits,
             days,
@@ -109,6 +119,23 @@ impl Ledger {
         let mut changed = Rows::new();
         let old = std::mem::take(&mut self.previous);
         if self.enabled {
+            if self.outside {
+                for (app, bytes) in self.tcp.poll() {
+                    let row = (
+                        day,
+                        Key {
+                            link: "Network unknown".into(),
+                            kind: "TCP".into(),
+                            app,
+                        },
+                    );
+                    let total = self.days.entry(row.clone()).or_default();
+                    for i in 0..2 {
+                        total[i] = total[i].saturating_add(bytes[i]);
+                    }
+                    changed.insert(row, *total);
+                }
+            }
             for Reading {
                 key,
                 generation,
@@ -138,6 +165,9 @@ fn save(db: &mut Connection, change: Change) -> Result<()> {
     let tx = db.transaction()?;
     let mut day = today();
     match change {
+        Change::Outside(enabled) => {
+            tx.execute("UPDATE outside_apps SET enabled=? WHERE id=1", [enabled])?;
+        }
         Change::Background(enabled) => {
             tx.execute("UPDATE collection SET background=? WHERE id=1", [enabled])?;
         }
@@ -255,6 +285,17 @@ impl History {
     pub fn enabled(&self) -> bool {
         self.error.is_none() && self.ledger.enabled
     }
+    pub fn outside(&self) -> bool {
+        self.ledger.outside
+    }
+    pub fn tcp_failed(&self) -> bool {
+        self.ledger.tcp.failed
+    }
+    pub fn set_outside(&mut self, enabled: bool) {
+        self.ledger.tcp = external::Sampler::default();
+        self.ledger.outside = enabled;
+        self.send(Change::Outside(enabled));
+    }
     pub fn background(&self) -> bool {
         self.ledger.background
     }
@@ -267,6 +308,7 @@ impl History {
     }
     pub fn reset(&mut self) {
         self.ledger.previous.clear();
+        self.ledger.tcp = external::Sampler::default();
     }
     pub fn sample(&mut self, readings: Vec<Reading>) {
         if let Ok(message) = self.failures.try_recv() {
@@ -383,6 +425,11 @@ mod tests {
         let day = today();
         let mut l = Ledger::load(&db, day)?;
         assert!(!l.enabled);
+        assert!(!l.outside && !l.background);
+        save(&mut db, Change::Outside(true))?;
+        let opt_in = Ledger::load(&db, day)?;
+        assert!(opt_in.outside && !opt_in.background && !opt_in.enabled);
+        save(&mut db, Change::Outside(false))?;
         save(&mut db, Change::Settings(true, 30))?;
         l = Ledger::load(&db, day)?;
         l.sample(day - 7, read(1, 50, 20));

@@ -36,8 +36,9 @@ Run `cargo run --locked -- --live` or choose **This device** in the demo sidebar
 
 - **Networks** shows link status, IPv4 and IPv6 addresses, default route entries when visible, and receive/transmit speeds based on Linux interface counters. Allow two samples for rates and three for graphs. Each graph holds up to 60 sampling intervals, roughly three minutes. Choose **Show internal** to include loopback and common container interfaces.
 - **Usage** saves daily interface byte deltas only when recording is enabled. Recording starts off. Choose 7, 30 or 90 UTC days or delete saved totals. The local database is `$XDG_DATA_HOME/lane/usage.sqlite3` (default `~/.local/share/lane/usage.sqlite3`). Only one window can own history. Tunnel and physical counters overlap.
+- **Other apps** independently opts into TCP sampling with iproute2’s `/usr/bin/ss`. Recording must be on. With **Background** also enabled, the updated daemon continues sampling after the window closes. Lane saves daily TCP receive and send deltas by executable basename. Local connections count. UDP, short connections, inaccessible processes and sockets with multiple visible owners are omitted. No endpoint, PID or socket identifiers are saved. The network is unknown.
 - **Daily alerts** compares recorded uploads plus downloads for one interface against a preset per UTC day. Alerts appear inside This device. Deleting history removes alerts too. To continue interface recording after closing This device, enable **Background** and run the updated `lane daemon` under the same account and data directory. Both switches default off. Pausing stops both collectors.
-- GUI launches report private interface rates in Routing lab. With recording enabled, Usage stores executable basenames and attached interface names. These sampled totals include protocol overhead and may miss short launches and the edges of a switch. CLI launches and unrelated processes contribute only to device totals.
+- GUI launches report private interface rates in Routing lab. With recording enabled, Usage stores executable basenames and attached interface names. These sampled totals include protocol overhead and may miss short launches and the edges of a switch. CLI launches have no private meter in this view.
 - **Applications** lists accessible running processes for your user, grouped by executable or recognized application scope. Switch to **Installed** for desktop launchers. Search by name, path or application ID and expand a row to see process IDs.
 
 Default route entries do not guarantee internet connectivity or identify the actual route of an application. Traffic crossing a tunnel may also appear on its underlying interface. Discovery is best effort. Launchers, shared interpreters, games, containers and Wine or Proton applications can be grouped incorrectly or appear separately. Inspecting the inventory never starts a launch.
@@ -54,7 +55,7 @@ Run as an ordinary user. This requires Linux user and network namespaces, IPv6, 
 
 ## Optional discovery service
 
-The live view connects automatically to a read-only service running under your Linux account. Open the connection badge in **This device** for the source, protocol and update count. If the service stops, Lane continues local discovery and retries automatically. The graph starts a new sampling interval when the source changes.
+The live view connects automatically to a service with a read-only discovery API running under your Linux account. Open the connection badge in **This device** for the source, protocol and update count. If the service stops, Lane continues local discovery and retries automatically. The graph starts a new sampling interval when the source changes.
 
 To try the service from a checkout, run `cargo run --locked -- daemon` in one terminal. Leave it running and use another terminal for the following commands.
 
