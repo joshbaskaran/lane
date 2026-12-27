@@ -9,3 +9,9 @@ Read [recovery](docs/host-recovery.md) and [security notes](docs/security.md) be
 ## Launch on a real network (experimental)
 
 Only launch trusted, closed native applications. Private networking cannot contain work handed to an existing instance. Programs still have access to your files. Strict routing blocks on detected interface loss but cannot guarantee leak prevention or detect a silent VPN outage. Selecting a physical backup can send traffic outside a VPN. Use the disposable routing lab first.
+
+## Manage a personal installation
+
+Use a trusted local build only. From this extracted directory run `python3 -IS manage.py install`. This installs the executable in `~/.local/bin` and a desktop launcher. Choose `python3 -IS manage.py autostart-on` to start the tray at login and `autostart-off` to disable it. Run `python3 -IS manage.py update` from a new trusted preview, then quit and reopen Lane. Updates never download code. The version check executes the supplied binary.
+
+Quit Lane before `python3 -IS manage.py uninstall`. This removes the managed files, including login startup, and preserves local data. The manager refuses conflicting or edited files. Keep the same HOME and XDG directories for all operations. An existing Cargo installation and any independently installed user service remain separate. Use the absolute installed path if another Lane appears earlier on PATH.

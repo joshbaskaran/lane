@@ -19,6 +19,7 @@ install -m755 "$binary" "$dest/lane"
 install -m644 docs/{architecture,host-recovery,security,release,roadmap,vpn-accounting}.md "$dest/docs/"
 install -m644 packaging/systemd/user/lane.service "$dest/packaging/systemd/user/"
 install -m644 packaging/preview.md "$dest/README.md"
+install -m755 packaging/manage.py "$dest/manage.py"
 {
     echo "$version"
     rustc -V
@@ -34,6 +35,7 @@ mkdir "$tmp/check"
 tar -xzf "$tmp/$name.tar.gz" -C "$tmp/check"
 cmp "$binary" "$tmp/check/$name/lane"
 python3 -IS tests/cli.py "$tmp/check/$name/lane"
+python3 -IS tests/install.py "$tmp/check/$name/lane" "$tmp/check/$name/manage.py"
 mv "$tmp/$name.tar.gz" target/preview/
 (
     cd target/preview

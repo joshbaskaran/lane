@@ -45,6 +45,8 @@ jobs:
       - run: cargo build --locked --workspace
       - name: Exercise CLI with temporary history
         run: python3 -IS tests/cli.py
+      - name: Test installation in a disposable home
+        run: python3 -IS tests/install.py
       - name: Measure history queries
         run: cargo test --locked history_workload -- --ignored --nocapture
       - name: Build and verify local preview without publishing
