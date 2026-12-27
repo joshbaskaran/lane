@@ -287,6 +287,10 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
         out,
         "PASS  Running clients · persistent UDP identified · replacement and exit detected"
     )?;
+    writeln!(
+        out,
+        "PASS  Controller loss · strict routing held · localhost and explicit LAN access verified"
+    )?;
     streams::run(out)?;
     resolved::run()?;
     writeln!(

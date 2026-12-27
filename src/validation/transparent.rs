@@ -1,4 +1,5 @@
 //! Classification by launch namespace. Only entered from the disposable lab.
+mod outage;
 mod running;
 use super::{LINKS, Lab, fail, sent};
 use nix::sched::{CloneFlags, setns, unshare};
@@ -138,6 +139,7 @@ pub(super) fn run() -> io::Result<()> {
             selected.probe(other, Some(0), false)?;
         }
     }
+    outage::check(&mut selected, &mut peer).map_err(|e| fail(format!("Controller loss: {e}")))?;
     running::check(&mut selected, &mut peer).map_err(|e| fail(format!("Running socket check: {e}")))
 }
 
