@@ -2,7 +2,7 @@
 
 Every app, its own connection.
 
-Lane is a Linux desktop prototype built with Rust and GPUI. **This device** shows real Linux data. Routing and per-application traffic remain simulated in the demo. No service or elevated privileges are required.
+Lane is a Linux desktop prototype built with Rust and GPUI. **This device** shows real Linux data. The live view supports assignment previews. The demo simulates routing and application traffic. No service or elevated privileges are required.
 
 Run `cargo run --locked -- --demo` from a Wayland or X11 desktop with a current stable Rust toolchain, native build tools, pkg-config and Linux graphics development libraries. Launching without arguments also opens the demo.
 
@@ -14,6 +14,16 @@ Run `cargo run --locked -- --live` or choose **This device** in the demo sidebar
 - **Applications** lists accessible running processes for your user, grouped by executable or recognized application scope. Switch to **Installed** for desktop launchers. Search by name, path or application ID and expand a row to see process IDs.
 
 Default route entries do not guarantee internet connectivity or identify the actual route of an application. Traffic crossing a tunnel may also appear on its underlying interface. Discovery is best effort. Launchers, shared interpreters, games, containers and Wine or Proton applications can be grouped incorrectly or appear separately. No live rules are applied.
+
+## Preview app assignments and check Linux routing
+
+In **This device → Applications**, select a running or installed app and choose a primary interface. Pick Strict, System fallback or one backup interface. The preview compares IPv4 and IPv6 behavior with the primary available or down. It uses link state and addresses, so it cannot prove connectivity or DNS isolation. The system fallback result delegates selection to Linux.
+
+Open **Routing lab** to review, edit or remove drafts. Network cards link back to their drafts. Drafts use the discovered application identity and interface name and index. They live only in this window, survive switching views and are never sent to the service. No host application is rerouted.
+
+Use **Run isolated checks** in Routing lab or run `cargo run --locked -- validate-routing`. The same fixed test runs regardless of your drafts. It sends UDP packets on disposable dummy links, checks both address families, changes one client's assignment, tests missing routes and a link outage, and checks recovery. It does not launch your apps or connect to the internet.
+
+Run as an ordinary user. This requires Linux user and network namespaces, IPv6, dummy links and iproute2 at `/usr/bin/ip`. On a restricted system Lane reports the failed stage. The [architecture notes](docs/architecture.md) describe isolation and remaining coverage gaps.
 
 ## Optional discovery service
 

@@ -1,3 +1,4 @@
+mod plans;
 use super::*;
 use crate::discovery::{
     applications::{Application, Identity},
@@ -5,6 +6,7 @@ use crate::discovery::{
 };
 use crate::ipc::feed::{self, Source, Update};
 use gpui_component::input::{Input, InputEvent};
+pub(crate) use plans::Plans;
 use std::time::Duration;
 
 struct Link {
@@ -42,6 +44,7 @@ fn speed(bytes: f64) -> String {
 }
 
 pub struct Device {
+    plans: Entity<Plans>,
     links: Vec<Link>,
     apps: Vec<Application>,
     search: Entity<InputState>,
@@ -62,6 +65,16 @@ pub struct Device {
 
 impl Device {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let plans = cx.new(|_| Plans::default());
+        Self::with_plans(window, cx, plans)
+    }
+
+    pub(super) fn with_plans(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        plans: Entity<Plans>,
+    ) -> Self {
+        cx.observe(&plans, |_, _, cx| cx.notify()).detach();
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search names, executable paths or IDs")
         });
@@ -97,6 +110,7 @@ impl Device {
             });
         });
         Self {
+            plans,
             links: vec![],
             apps: vec![],
             search,
@@ -201,7 +215,7 @@ impl Device {
         if let Some(error) = &self.link_error {
             return body.child(format!("Interface discovery failed. {error}"));
         }
-        let mut visible = 0;
+        let mut visible = 0usize;
         for link in &self.links {
             let n = &link.info;
             if n.internal && !self.internal {
@@ -300,7 +314,30 @@ impl Device {
                         "Counters unavailable"
                     })
             });
-            body = body.child(card);
+            let assigned = self.plans.read(cx).assigned(n);
+            if !assigned.is_empty() {
+                let mut chips = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .mt_3()
+                    .gap_2()
+                    .text_xs()
+                    .child(div().text_color(rgb(MUTED)).child("Draft assignments"));
+                for (i, (key, name)) in assigned.into_iter().enumerate() {
+                    chips = chips.child(
+                        control(("linked-draft", i), format!("{name}  ›"), false).on_click(
+                            cx.listener(move |s, _, _, cx| {
+                                s.tab = 2;
+                                s.expanded = Some(key.clone());
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+                card = card.child(chips);
+            }
+            body = body.child(div().id(("link-card", visible)).child(card));
         }
         if visible == 0 {
             body = body.child(if self.links.is_empty() {
@@ -355,7 +392,7 @@ impl Device {
             return body.child(format!("Application discovery failed. {error}"));
         }
         body = body.child(div().mb_3().text_color(rgb(MUTED)).text_xs().child(format!(
-            "{} results  ·  Current user  ·  Select a row for process IDs",
+            "{} results  ·  Current user  ·  Select an app to preview a network assignment",
             results.len()
         )));
         if results.is_empty() {
@@ -364,6 +401,7 @@ impl Device {
         for (i, app) in results.iter().take(self.limit).enumerate() {
             let identity = app.identity.clone();
             let active = self.expanded.as_ref() == Some(&identity);
+            let draft = self.plans.read(cx).primary(&identity);
             let count = app.pids.len();
             let status = match count {
                 0 => "Not detected".into(),
@@ -391,6 +429,14 @@ impl Device {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(app.name.clone()),
                             )
+                            .when_some(draft, |d, n| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(0xfbbf24))
+                                        .child(format!("Draft  ·  {n}")),
+                                )
+                            })
                             .child(
                                 div()
                                     .text_xs()
@@ -420,6 +466,9 @@ impl Device {
                         cx.notify()
                     })),
             );
+            if active {
+                body = body.child(self.editor(&app.identity, &app.name, cx));
+            }
         }
         if results.len() > self.limit {
             body = body.child(control("more", "Show more", false).on_click(cx.listener(
@@ -435,8 +484,11 @@ impl Device {
 
 impl Render for Device {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut tabs = div().flex().items_center().gap_2().my_4();
-        for (i, label) in ["Networks", "Applications"].into_iter().enumerate() {
+        let mut tabs = div().flex().flex_wrap().items_center().gap_2().my_4();
+        for (i, label) in ["Networks", "Applications", "Routing lab"]
+            .into_iter()
+            .enumerate()
+        {
             tabs = tabs.child(control(("device-tab", i), label, self.tab == i).on_click(
                 cx.listener(move |s, _, _, cx| {
                     s.tab = i;
@@ -444,7 +496,7 @@ impl Render for Device {
                 }),
             ));
         }
-        if self.sampled.is_some() {
+        if self.sampled.is_some() && self.tab != 2 {
             let count = self.apps.iter().filter(|app| !app.pids.is_empty()).count();
             let links = self
                 .links
@@ -517,10 +569,9 @@ impl Render for Device {
                     ),
             )
             .child(
-                div()
-                    .mt_1()
-                    .text_color(rgb(MUTED))
-                    .child("Read only   ·   Automatic updates   ·   No routing changes"),
+                div().mt_1().text_color(rgb(MUTED)).child(
+                    "Live inventory   ·   Assignment previews only   ·   Host routes unchanged",
+                ),
             )
             .when(self.show_connection, |d| {
                 d.child(
@@ -554,7 +605,9 @@ impl Render for Device {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(if let Some(error) = &self.feed_error {
+                    .child(if self.tab == 2 {
+                        self.lab(cx)
+                    } else if let Some(error) = &self.feed_error {
                         div().text_color(rgb(0xf87171)).child(error.clone())
                     } else if self.sampled.is_none() {
                         div().child("Reading local interfaces and applications…")

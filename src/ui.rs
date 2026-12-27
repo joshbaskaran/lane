@@ -26,6 +26,7 @@ const MUTED: u32 = 0x9ba4ae;
 pub struct Dashboard {
     pub demo: Demo,
     device: Option<Entity<device::Device>>,
+    plans: Entity<device::Plans>,
     store: crate::storage::Store,
     record: bool,
     retention: i64,
@@ -151,7 +152,10 @@ impl Render for Dashboard {
                         s.inspector = None;
                         s.editing = None;
                         if s.device.is_none() {
-                            s.device = Some(cx.new(|cx| device::Device::new(window, cx)));
+                            s.device =
+                                Some(cx.new(|cx| {
+                                    device::Device::with_plans(window, cx, s.plans.clone())
+                                }));
                         }
                         cx.notify();
                     })),

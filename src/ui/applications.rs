@@ -18,6 +18,7 @@ impl Dashboard {
         Self {
             demo,
             device: None,
+            plans: cx.new(|_| device::Plans::default()),
             store,
             record: prefs.record,
             retention: prefs.retention,
