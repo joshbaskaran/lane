@@ -22,6 +22,7 @@ The optional [VPN accounting helper](vpn-accounting.md) is a design only. No pri
 | Demo | Default launch. Six views, simulated assignments, graphs, app search and filters, network personalization and SQLite history. | `src/ui.rs`, `src/ui/`, `src/demo.rs`, `src/storage.rs` |
 | This device | Read-only Linux links, addresses, counters and current-user process groups. Installed apps come from desktop entries. Launcher, Flatpak and game matching is best effort. | `src/discovery/`, `src/ui/device.rs` |
 | Usage | Opt-in daily interface and GUI launch history, daily alerts, retention and deletion. | `src/history.rs`, `src/ui/device/usage.rs` |
+| Desktop setup | Setup and doctor share prerequisite checks. The optional Linux tray retains launch controls between windows. CLI JSON supports doctor, usage, status, networks and applications. | `src/setup.rs`, `src/ui/device/setup.rs`, `src/tray.rs`, `src/cli.rs` |
 | Service | Optional unprivileged per-user daemon. Protocol v1 supports status, snapshot and subscription. Both peers check the UID. The GUI falls back to direct scanning and reconnects automatically. | `src/ipc/`, `src/cli.rs`, `packaging/systemd/user/lane.service` |
 | Assignment previews | Expand a live app to select a primary, strict blocking, system fallback or one backup. IPv4 and IPv6 predictions use link state and addresses. Drafts survive tab changes within the window. | `src/ui/device/plans.rs`, `src/routing.rs` |
 | Rootless launch | Review a closed system app, start without arguments and track the selected interface. CLI accepts absolute executable paths and arguments. | `src/launch.rs`, `src/launch/child.rs`, `src/ui/device/plans/sessions.rs` |
@@ -64,3 +65,7 @@ The GUI was exercised in a temporary Xwayland display at 1200 × 800 and 800 × 
 ## Boundaries for future work
 
 Keep host networking, firewall rules, cgroups and privileged services untouched without explicit authorization. Production routing needs an independently reviewed privilege boundary, authorization, compatibility checks and documented rollback. A single shared desktop resolver cache, arbitrary long-lived flows and production leak prevention remain unverified. See [architecture](architecture.md) for the exact fixture assumptions and recovery behavior.
+
+## M10 verification
+
+Run `cargo run --locked -- doctor` and `cargo run --locked -- usage --json`. With a Wayland session, Xwayland, xauth, libX11, dbus-run-session, Python D-Bus bindings and GLib available, run `/usr/bin/python3 -I tests/tray.py` after building. The test uses temporary storage, an isolated display and a private session bus. It exercises missing-host fallback and a test StatusNotifierWatcher. Check native desktop menu presentation separately.

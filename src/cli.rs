@@ -1,9 +1,10 @@
 use crate::ipc;
 use std::{io, process::ExitCode};
 
-pub const HELP: &str = "Usage: lane [--demo | --live | COMMAND [--json] | --version]
+pub const HELP: &str = "Usage: lane [--demo | --live | --tray | COMMAND [--json] | --version]
   --demo         Simulate routing and usage (default)
   --live         Inspect this device and review rootless launches
+  --tray         Open This device and keep a desktop tray menu on close
   doctor         Check launch requirements without changing the system
   usage          Show recorded bytes for today (UTC)
   daemon         Run discovery and optional background recording

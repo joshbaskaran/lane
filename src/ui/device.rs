@@ -51,6 +51,7 @@ pub struct Device {
     apps: Vec<Application>,
     search: Entity<InputState>,
     tab: usize,
+    tray: bool,
     checks: Vec<crate::setup::Check>,
     usage: usage::Usage,
     installed: bool,
@@ -73,7 +74,7 @@ impl Device {
         Self::with_plans(window, cx, plans)
     }
 
-    pub(super) fn with_plans(
+    pub(crate) fn with_plans(
         window: &mut Window,
         cx: &mut Context<Self>,
         plans: Entity<Plans>,
@@ -119,6 +120,7 @@ impl Device {
             apps: vec![],
             search,
             tab: 0,
+            tray: false,
             checks: crate::setup::checks(),
             usage: usage::Usage::new(),
             installed: false,
@@ -134,6 +136,14 @@ impl Device {
             app_error: None,
             limit: 40,
         }
+    }
+
+    pub(crate) fn tray_page(&mut self, tab: Option<usize>, cx: &mut Context<Self>) {
+        self.tray = tab.is_some();
+        if let Some(tab) = tab {
+            self.tab = tab;
+        }
+        cx.notify();
     }
 
     fn apply(&mut self, update: Update, cx: &App) {
@@ -595,12 +605,11 @@ impl Render for Device {
                         })),
                     ),
             )
-            .child(
-                div()
-                    .mt_1()
-                    .text_color(rgb(MUTED))
-                    .child("Live inventory   ·   Rootless launches   ·   Host routes unchanged"),
-            )
+            .child(div().mt_1().text_color(rgb(MUTED)).child(if self.tray {
+                "Tray active   ·   Close to keep Lane in the tray   ·   Quit from the tray menu"
+            } else {
+                "Live inventory   ·   Rootless launches   ·   Host routes unchanged"
+            }))
             .when(self.show_connection, |d| {
                 d.child(
                     div()

@@ -115,3 +115,9 @@ Open **This device → Setup** for dependency checks, the isolated routing lab, 
 Run `lane doctor` without a daemon. Exit status 1 means a required component is missing. A successful inventory cannot verify namespace permissions, DNS or connectivity. Run `lane validate-routing` separately. Use `lane usage` for today's recorded UTC byte totals without enabling collection. The query opens the database read-only and returns no rows if it does not exist.
 
 Append `--json` to `doctor`, `usage`, `status`, `networks` or `applications` for scripts. Service queries still require the daemon. Use `lane --version` for the local version.
+
+### Desktop tray
+
+Run `cargo run --locked -- --tray` or `lane --tray` to open This device with a Linux StatusNotifierItem menu. Look for **Tray active** at the top of the window. Closing the window keeps the tray, drafts and launch controls available. Select Networks, Applications, Routing lab, Usage or Setup from the menu to restore the window. **Quit Lane** ends the tray and window. Launched programs and the independently managed daemon continue running.
+
+Tray mode does not start the daemon or enable recording. Closing the view releases its history writer, so recording between windows still requires the daemon and the Background setting. If registration fails, Lane opens a regular live window and reports the reason on stderr. The demo and `--live` keep their usual close behavior.

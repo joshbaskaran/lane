@@ -9,6 +9,7 @@ mod launch;
 mod routing;
 mod setup;
 mod storage;
+mod tray;
 mod ui;
 mod validation;
 use gpui::{prelude::*, *};
@@ -21,7 +22,8 @@ fn main() -> ExitCode {
     {
         return launch::execute(command, rest);
     }
-    let live = args == ["--live"];
+    let tray_mode = args == ["--tray"];
+    let live = args == ["--live"] || tray_mode;
     if let [command, tail @ ..] = args.as_slice()
         && let Some(command) = command.to_str()
         && let Some(json) = cli::options(command, tail)
@@ -40,62 +42,68 @@ fn main() -> ExitCode {
         eprintln!("{}", cli::HELP);
         return ExitCode::from(2);
     }
+    let tray = tray_mode.then(tray::connect).flatten();
     let store = (!live).then(storage::Store::open);
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
         gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
+        if let Some(tray) = tray {
+            tray.run(cx);
+            return;
+        }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit()
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(800.), px(550.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(
-                        if live {
-                            "Lane · This device"
-                        } else {
-                            "Lane · Demo"
+        cx.open_window(window_options(live, cx), move |window, cx| {
+            let Some(store) = store else {
+                let view = cx.new(|cx| ui::device::Device::new(window, cx));
+                return cx.new(|cx| gpui_component::Root::new(view, window, cx));
+            };
+            let view = cx.new(|cx: &mut Context<ui::Dashboard>| {
+                cx.spawn(async move |weak, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        if weak
+                            .update(cx, |view, cx| {
+                                view.advance();
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
                         }
-                        .into(),
-                    ),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            move |window, cx| {
-                let Some(store) = store else {
-                    let view = cx.new(|cx| ui::device::Device::new(window, cx));
-                    return cx.new(|cx| gpui_component::Root::new(view, window, cx));
-                };
-                let view = cx.new(|cx: &mut Context<ui::Dashboard>| {
-                    cx.spawn(async move |weak, cx| {
-                        loop {
-                            cx.background_executor().timer(Duration::from_secs(1)).await;
-                            if weak
-                                .update(cx, |view, cx| {
-                                    view.advance();
-                                    cx.notify();
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    })
-                    .detach();
-                    ui::Dashboard::new(window, cx, store)
-                });
-                cx.new(|cx| gpui_component::Root::new(view, window, cx))
-            },
-        )
+                    }
+                })
+                .detach();
+                ui::Dashboard::new(window, cx, store)
+            });
+            cx.new(|cx| gpui_component::Root::new(view, window, cx))
+        })
         .detach_and_log_err(cx);
         cx.activate(true);
     });
     ExitCode::SUCCESS
+}
+
+fn window_options(live: bool, cx: &App) -> WindowOptions {
+    let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(800.), px(550.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(
+                if live {
+                    "Lane · This device"
+                } else {
+                    "Lane · Demo"
+                }
+                .into(),
+            ),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
 }
