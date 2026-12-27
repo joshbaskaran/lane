@@ -308,6 +308,17 @@ impl Device {
             .child(div().text_color(rgb(MUTED)).child(
             "Includes unattributed traffic. A VPN and its underlying link can carry the same data.",
         ));
+        if totals
+            .keys()
+            .any(|key| key.kind == "Tunnel" && key.app.is_empty())
+        {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("VPN overhead unavailable · No matched inner and outer byte counters."),
+            );
+        }
         for group in ["Device", "Launch", "TCP"] {
             let apps = group != "Device";
             if group == "Launch" {

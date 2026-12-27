@@ -4,6 +4,8 @@
 
 Initially the workstation had one active Wi-Fi uplink and no IPv6 default. Verified an HTTPS request and interface-bound TLS socket, strict refusal on down Ethernet, explicit backup, startup default selection and a disposable Wayland calculator. Concurrent Ethernet, Wi-Fi and Mullvad launches started successfully. With Mullvad active only the tunnel completed HTTPS. Both physical links timed out resolving DNS. After the user disconnected Mullvad, concurrent strict Ethernet and Wi-Fi launches each returned HTTP 200 from https://example.com/ over IPv4. The disposable workstation test counts actual UDP output on both synthetic links during failover, failback and strict WireGuard removal. It does not measure remote delivery. Real tunnel loss, IPv6 egress, socket migration, arbitrary desktop attachment and production leak guarantees remain open.
 
+The optional [VPN accounting helper](vpn-accounting.md) is a design only. No privileged installation or attachment is authorized.
+
 ## Working agreements
 
 - Read [AGENTS.md](../AGENTS.md), [roadmap](roadmap.md), [product goals](product.md), [architecture](architecture.md) and [design](design.md). The [README](../README.md) covers usage and service setup.
