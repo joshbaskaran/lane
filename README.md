@@ -15,3 +15,7 @@ Graphs update every second and show the last minute. Blue downloads rise above t
 In Applications, search by name and combine a routing filter with a network. Press Enter to inspect the first result, or click an app name in any list. Clear resets search and both filters. Strict apps stay under their assigned network when blocked. Default apps appear under the network they currently use.
 
 The details panel shows the current route, live traffic and session usage split by network. Choose a network to pin the application, or select System default to remove the pin. The panel stays open after reassignment even if the app leaves the filtered list.
+
+Click a network heading in Overview or Networks to inspect its simulated IPv4 address, gateway, DNS, linked applications and session traffic. Rename the network or choose a color and icon. Reset restores the original identity. Personalization lasts until Lane closes and never changes host settings.
+
+Usage ranks networks and applications by total, downloaded or uploaded bytes. The bars and percentages show each row’s share of the selected metric. Click a network and an application to see their intersection. Click either selection again to clear it. Totals cover the selected period since launch, excluding preview data. The live chart always shows the last minute for the selected traffic.

@@ -1,4 +1,6 @@
 mod applications;
+mod networks;
+mod usage;
 use crate::demo::{APPS, Demo, NETWORKS};
 use crate::filter::Filter;
 use crate::{
@@ -22,6 +24,11 @@ const MUTED: u32 = 0x9ba4ae;
 pub struct Dashboard {
     pub demo: Demo,
     selected: Option<usize>,
+    profiles: [networks::Profile; 3],
+    inspector: Option<usize>,
+    rename: Entity<InputState>,
+    name_error: Option<&'static str>,
+    usage: usage::Usage,
     search: Entity<InputState>,
     filter: Filter,
     network: Option<usize>,
@@ -50,8 +57,12 @@ fn control(
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let available =
-            window.viewport_size().width - px(if self.selected.is_some() { 294. } else { 0. });
+        let available = window.viewport_size().width
+            - px(if self.selected.is_some() || self.inspector.is_some() {
+                294.
+            } else {
+                0.
+            });
         let narrow = available < px(890.);
         let tight = available < px(780.);
         let compact = self.compact || narrow;
@@ -106,6 +117,7 @@ impl Render for Dashboard {
                 )
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.page = i;
+                    s.inspector = None;
                     s.selected = None;
                     s.editing = None;
                     cx.notify()
@@ -159,18 +171,15 @@ impl Render for Dashboard {
                     .child("Independent scales"),
             );
         }
-        if matches!(self.page, 0 | 2 | 3) {
+        if matches!(self.page, 0 | 2) {
             let mut cards = div().flex().when(tight, |d| d.flex_col()).gap_3().mb_6();
-            for (n, name) in NETWORKS.iter().enumerate() {
+            for (n, profile) in self.profiles.iter().enumerate() {
                 let up = self.demo.online[n];
                 let speed = self.demo.network_rate(n);
-                let mut total = Traffic::default();
-                for row in self.demo.totals {
-                    total += row[n];
-                }
                 cards = cards.child(
                     div()
-                        .flex_1()
+                        .when(!tight, |d| d.flex_1())
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap_2()
@@ -179,7 +188,7 @@ impl Render for Dashboard {
                         .border_color(rgb(0x2b3036))
                         .bg(rgb(PANEL))
                         .p_4()
-                        .child(div().text_lg().child(*name))
+                        .child(self.network_title(n, profile, cx))
                         .child(
                             div()
                                 .text_color(rgb(if up { ACCENT } else { 0xf87171 }))
@@ -193,27 +202,20 @@ impl Render for Dashboard {
                             ))
                             .child(values(speed, true))
                         })
-                        .when(self.page == 3, |d| d.child(values(total, false)))
-                        .when(self.page != 3, |d| {
-                            d.child(
-                                control(
-                                    ("net", n),
-                                    if up { "Disconnect" } else { "Connect" },
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |s, _, _, cx| {
-                                        s.demo.online[n] = !up;
-                                        cx.notify()
-                                    },
-                                )),
-                            )
-                        }),
+                        .child(
+                            control(("net", n), if up { "Disconnect" } else { "Connect" }, false)
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.demo.online[n] = !up;
+                                    cx.notify()
+                                })),
+                        ),
                 );
             }
             body = body.child(cards);
         }
-        if self.page == 5 {
+        if self.page == 3 {
+            body = body.child(self.analytics(cx));
+        } else if self.page == 5 {
             body = body.child(
                 control(
                     "rates",
@@ -241,7 +243,6 @@ impl Render for Dashboard {
                 body = body.child(self.toolbar(results.len(), cx));
             } else {
                 body = body.child(div().mb_3().text_color(rgb(MUTED)).child(match self.page {
-                    3 => "SESSION TOTALS   ·   ↓ Downloaded    ↑ Uploaded",
                     4 => "STRICT ASSIGNMENTS",
                     _ => "ACTIVE APPLICATIONS",
                 }));
@@ -279,6 +280,7 @@ impl Render for Dashboard {
                             .cursor_pointer()
                             .hover(|d| d.text_color(rgb(ACCENT)))
                             .on_click(cx.listener(move |s, _, _, cx| {
+                                s.inspector = None;
                                 s.selected = if selected { None } else { Some(a) };
                                 s.editing = None;
                                 cx.notify();
@@ -286,39 +288,35 @@ impl Render for Dashboard {
                             .w(px(105.))
                             .font_weight(FontWeight::MEDIUM)
                             .child(format!("{}  ›", name))
-                            .when(self.page != 3 && self.demo.route(a).is_none(), |d| {
+                            .when(self.demo.route(a).is_none(), |d| {
                                 d.child(div().text_xs().text_color(rgb(0xf87171)).child("Blocked"))
                             }),
                     )
                     .when(!live || tight, |d| d.child(div().flex_1()));
-                if self.page == 3 {
-                    let mut total = Traffic::default();
-                    for sample in self.demo.totals[a] {
-                        total += sample
-                    }
-                    row = row.child(div().w(px(215.)).child(values(total, false)));
-                } else {
-                    row = row.child(
-                        control(
-                            ("app", a),
-                            format!("{}  ▾", rule.map_or("System default", |i| NETWORKS[i])),
-                            self.editing == Some(a),
-                        )
-                        .w(px(148.))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.editing = if s.editing == Some(a) { None } else { Some(a) };
-                            cx.notify()
-                        })),
-                    );
-                    if live && !tight {
-                        let rate = self.demo.rate(a);
-                        row = row.child(div().flex_1().min_w(px(88.)).child(graph(
-                            &self.demo.apps[a],
-                            rate,
-                            if self.page == 1 { 70. } else { 36. },
-                        )));
-                        row = row.child(div().w(px(189.)).child(values(rate, true)));
-                    }
+                row = row.child(
+                    control(
+                        ("app", a),
+                        format!(
+                            "{}  ▾",
+                            rule.map_or("System default", |i| self.profiles[i].name.as_str())
+                        ),
+                        self.editing == Some(a),
+                    )
+                    .w(px(148.))
+                    .truncate()
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.editing = if s.editing == Some(a) { None } else { Some(a) };
+                        cx.notify()
+                    })),
+                );
+                if live && !tight {
+                    let rate = self.demo.rate(a);
+                    row = row.child(div().flex_1().min_w(px(88.)).child(graph(
+                        &self.demo.apps[a],
+                        rate,
+                        if self.page == 1 { 70. } else { 36. },
+                    )));
+                    row = row.child(div().w(px(189.)).child(values(rate, true)));
                 }
                 body = body.child(row);
                 if tight && live {
@@ -334,15 +332,17 @@ impl Render for Dashboard {
                 }
                 if self.editing == Some(a) {
                     let mut menu = div().flex().flex_wrap().gap_1().mb_3();
-                    for (i, label) in NETWORKS.into_iter().chain(["System default"]).enumerate() {
+                    for (i, label) in self.names().chain(["System default"]).enumerate() {
                         let choice = (i < NETWORKS.len()).then_some(i);
-                        menu = menu.child(control(("option", i), label, rule == choice).on_click(
-                            cx.listener(move |s, _, _, cx| {
-                                s.demo.rules[a] = choice;
-                                s.editing = None;
-                                cx.notify()
-                            }),
-                        ));
+                        menu = menu.child(
+                            control(("option", i), label.to_string(), rule == choice).on_click(
+                                cx.listener(move |s, _, _, cx| {
+                                    s.demo.rules[a] = choice;
+                                    s.editing = None;
+                                    cx.notify()
+                                }),
+                            ),
+                        );
                     }
                     body = body.child(menu);
                 }
@@ -356,6 +356,7 @@ impl Render for Dashboard {
             .text_sm()
             .child(nav)
             .child(body)
+            .when_some(self.inspector, |d, n| d.child(self.network_panel(n, cx)))
             .when_some(self.selected, |d, a| d.child(self.details(a, cx)))
     }
 }

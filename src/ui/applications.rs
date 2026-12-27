@@ -20,6 +20,11 @@ impl Dashboard {
             hide_rates: false,
             editing: None,
             selected: None,
+            inspector: None,
+            profiles: std::array::from_fn(networks::Profile::new),
+            rename: cx.new(|cx| InputState::new(window, cx).placeholder("Network name")),
+            name_error: None,
+            usage: Default::default(),
             search,
             filter: Filter::All,
             network: None,
@@ -55,16 +60,16 @@ impl Dashboard {
             );
         }
         let mut networks = div().flex().flex_wrap().gap_1().text_xs();
-        for (i, label) in ["All networks"].into_iter().chain(NETWORKS).enumerate() {
+        for (i, label) in ["All networks"].into_iter().chain(self.names()).enumerate() {
             let network = i.checked_sub(1);
             networks = networks.child(
-                control(("network", i), label, self.network == network).on_click(cx.listener(
-                    move |s, _, _, cx| {
+                control(("network", i), label.to_string(), self.network == network).on_click(
+                    cx.listener(move |s, _, _, cx| {
                         s.network = network;
                         s.filters_changed(cx);
                         cx.notify()
-                    },
-                )),
+                    }),
+                ),
             );
         }
         div()
@@ -143,11 +148,11 @@ impl Dashboard {
                     .text_color(rgb(if route.is_some() { ACCENT } else { 0xf87171 }))
                     .child(route.map_or_else(
                         || "Blocked · No available route".into(),
-                        |n| format!("Connected via {}", NETWORKS[n]),
+                        |n| format!("Connected via {}", self.profiles[n].name),
                     )),
             )
             .child(heading("Network assignment"));
-        for (i, label) in NETWORKS.into_iter().chain(["System default"]).enumerate() {
+        for (i, label) in self.names().chain(["System default"]).enumerate() {
             let choice = (i < NETWORKS.len()).then_some(i);
             let offline = choice.is_some_and(|n| !self.demo.online[n]);
             let title = format!(
@@ -186,7 +191,7 @@ impl Dashboard {
         panel = panel
             .child(heading("Session usage"))
             .child(values(total, false));
-        for (n, name) in NETWORKS.iter().enumerate() {
+        for (n, name) in self.names().enumerate() {
             let sample = self.demo.totals[a][n];
             if sample != Traffic::default() {
                 panel = panel
@@ -196,7 +201,7 @@ impl Dashboard {
                             .mb_1()
                             .text_xs()
                             .text_color(rgb(MUTED))
-                            .child(*name),
+                            .child(name.to_owned()),
                     )
                     .child(values(sample, false));
             }

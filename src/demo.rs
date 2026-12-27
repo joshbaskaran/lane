@@ -16,12 +16,15 @@ impl std::ops::AddAssign for Traffic {
 }
 pub type History = [Traffic; WINDOW];
 
+pub type Breakdown = [[Traffic; NETWORKS.len()]; APPS.len()];
+
 pub struct Demo {
     pub online: [bool; 3],
     pub rules: [Option<usize>; 5],
     pub apps: [History; 5],
     pub networks: [History; 3],
-    pub totals: [[Traffic; 3]; 5],
+    pub totals: Breakdown,
+    recent: std::collections::VecDeque<Breakdown>,
     tick: usize,
 }
 
@@ -33,6 +36,7 @@ impl Default for Demo {
             apps: [[Traffic::default(); WINDOW]; 5],
             networks: [[Traffic::default(); WINDOW]; 3],
             totals: Default::default(),
+            recent: Default::default(),
             tick: 0,
         };
         // Populate the demo preview without charging pre-launch traffic.
@@ -40,6 +44,7 @@ impl Default for Demo {
             demo.advance();
         }
         demo.totals = Default::default();
+        demo.recent.clear();
         demo
     }
 }
@@ -78,20 +83,45 @@ impl Demo {
         }
         sum
     }
+    pub fn recent(&self) -> impl DoubleEndedIterator<Item = &Breakdown> {
+        self.recent.iter()
+    }
+
+    pub fn usage(&self, seconds: Option<usize>) -> Breakdown {
+        let Some(seconds) = seconds else {
+            return self.totals;
+        };
+        let mut result = Breakdown::default();
+        for sample in self.recent.iter().rev().take(seconds) {
+            for (row, source) in result.iter_mut().zip(sample) {
+                for (value, amount) in row.iter_mut().zip(source) {
+                    *value += *amount;
+                }
+            }
+        }
+        result
+    }
+
     pub fn advance(&mut self) {
+        let mut sample = Breakdown::default();
         for history in &mut self.networks {
             history.rotate_left(1);
             history[WINDOW - 1] = Traffic::default();
         }
-        for app in 0..APPS.len() {
+        for (app, row) in sample.iter_mut().enumerate() {
             let rate = self.rate(app);
             self.apps[app].rotate_left(1);
             self.apps[app][WINDOW - 1] = rate;
             if let Some(net) = self.route(app) {
                 self.networks[net][WINDOW - 1] += rate;
                 self.totals[app][net] += rate;
+                row[net] = rate;
             }
         }
+        if self.recent.len() == WINDOW {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(sample);
         self.tick += 1;
     }
 }
@@ -99,6 +129,21 @@ impl Demo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn usage_excludes_preview_and_keeps_the_original_route() {
+        let mut demo = Demo::default();
+        assert_eq!(demo.usage(Some(WINDOW)), Breakdown::default());
+        demo.advance();
+        let first = demo.totals[0][1];
+        demo.rules[0] = Some(2);
+        for _ in 0..WINDOW {
+            demo.advance();
+        }
+        assert_eq!(demo.usage(None)[0][1], first);
+        assert_eq!(demo.usage(Some(WINDOW))[0][1], Traffic::default());
+        assert_eq!(demo.usage(Some(WINDOW))[0][2], demo.totals[0][2]);
+        assert!(demo.usage(Some(10))[0][2].up < demo.totals[0][2].up);
+    }
     #[test]
     fn disconnect_blocks_pinned_apps_and_moves_default_traffic() {
         let mut demo = Demo::default();

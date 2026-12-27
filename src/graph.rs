@@ -4,7 +4,7 @@ use gpui::{prelude::*, *};
 pub const DOWN: u32 = 0x60a5fa;
 pub const UP: u32 = 0xb197fc;
 
-fn amount(kb: u64, live: bool) -> String {
+pub fn amount(kb: u64, live: bool) -> String {
     let (value, unit) = match kb {
         0..1000 => (kb.to_string(), "KB"),
         1000..1_000_000 => (format!("{:.1}", kb as f64 / 1000.), "MB"),
