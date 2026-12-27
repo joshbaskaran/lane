@@ -2,9 +2,9 @@ use crate::ipc;
 use std::{io, process::ExitCode};
 
 pub const HELP: &str =
-    "Usage: lane [--demo | --live | daemon | status | networks | applications | validate-routing]
+    "Usage: lane [--demo | --live | daemon | status | networks | applications | validate-routing | launch ...]
   --demo         Simulate routing and usage (default)
-  --live         Inspect local networks and applications (read-only)
+  --live         Inspect this device and review rootless launches
   daemon         Run the read-only discovery service in the foreground
   status         Check the current user's service
   networks       List service interfaces

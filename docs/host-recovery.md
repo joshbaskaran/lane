@@ -5,8 +5,9 @@ Start with a single disposable application. Keep the discovery service unprivile
 ## Stop an application test
 
 1. Close the test application or interrupt its foreground command with Ctrl+C. Stop only the launch you started. Do not kill all processes by name.
-2. If it stops responding, identify the exact launch in the process tree and terminate that launch. Confirm the application and its private networking helpers exited before reopening it normally.
-3. Check `ip -brief link`, `ip -4 route show default` and `ip -6 route show default` against the baseline. Verify that unrelated applications still have their previous connectivity. If they differ, pause testing and investigate. Do not flush routing tables, firewall state or DNS caches.
+2. For a GUI launch, use **This device → Routing lab → Stop → Confirm stop** only after saving your work. This terminates the launch group. Closing Lane itself leaves the application running.
+3. If it stops responding, identify the exact launch in the process tree and terminate that launch. Confirm the application and its private networking helpers exited before reopening it normally.
+4. Check `ip -brief link`, `ip -4 route show default` and `ip -6 route show default` against the baseline. Verify that unrelated applications still have their previous connectivity. If they differ, pause testing and investigate. Do not flush routing tables, firewall state or DNS caches.
 
 ## Scope
 

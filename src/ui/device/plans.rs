@@ -1,9 +1,10 @@
+mod sessions;
 use super::*;
+use crate::launch::usable;
 use crate::routing::{Decision, Policy};
 use std::{
     collections::BTreeMap,
     io::{self, BufRead, BufReader},
-    net::IpAddr,
     process::Command,
 };
 
@@ -21,7 +22,7 @@ impl From<&Interface> for Target {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Plan {
     name: String,
     primary: Target,
@@ -31,6 +32,8 @@ struct Plan {
 #[derive(Default)]
 pub(crate) struct Plans {
     drafts: BTreeMap<Identity, Plan>,
+    sessions: BTreeMap<Identity, sessions::Session>,
+    review: Option<(Identity, Plan)>,
     check: Check,
     report: Report,
     show_details: bool,
@@ -150,46 +153,38 @@ impl Plans {
     }
 }
 
-fn usable(ip: &IpAddr, v6: bool) -> bool {
-    if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
-        return false;
-    }
-    match ip {
-        IpAddr::V4(addr) => !v6 && !addr.is_link_local(),
-        IpAddr::V6(addr) => v6 && !addr.is_unicast_link_local(),
-    }
-}
-
 impl Plan {
     fn preview(&self, links: &[Link], v6: bool, outage: bool) -> Option<Decision<Target>> {
-        let state = |target: &Target| {
-            if outage && target == &self.primary {
-                return Some(false);
+        let interfaces = links
+            .iter()
+            .map(|l| &l.info)
+            .filter(|link| !outage || link.name != self.primary.name);
+        for target in std::iter::once(&self.primary).chain(match &self.policy {
+            Policy::Backup(backup) => Some(backup),
+            _ => None,
+        }) {
+            if let Some(link) = interfaces.clone().find(|l| l.name == target.name) {
+                if target.index != link.index {
+                    return Some(Decision::Block);
+                }
+                if link.up && link.running && link.addresses_unavailable {
+                    return None;
+                }
             }
-            let Some(n) = links
-                .iter()
-                .map(|l| &l.info)
-                .find(|n| n.name == target.name && n.index == target.index)
-            else {
-                return Some(false);
-            };
-            if !n.up || !n.running {
-                return Some(false);
-            }
-            if n.addresses_unavailable {
-                return None;
-            }
-            Some(n.addresses.iter().any(|ip| usable(ip, v6)))
-        };
-        if !state(&self.primary)?
-            && let Policy::Backup(ref backup) = self.policy
-        {
-            state(backup)?;
         }
-        Some(
-            self.policy
-                .resolve(&self.primary, |target| state(target) == Some(true)),
-        )
+        let policy = match &self.policy {
+            Policy::Strict => Policy::Strict,
+            Policy::Fallback => Policy::Fallback,
+            Policy::Backup(b) => Policy::Backup(b.name.as_str()),
+        };
+        // Pick the launch network once. A missing family never silently
+        // switches to the backup while the primary is still usable.
+        match crate::launch::select(interfaces, &self.primary.name, policy) {
+            Ok(link) if link.addresses.iter().any(|ip| usable(ip, v6)) => {
+                Some(Decision::Route(Target::from(link)))
+            }
+            _ => Some(Decision::Block),
+        }
     }
 }
 
@@ -236,7 +231,7 @@ impl Device {
                     .child(
                         div()
                             .text_color(rgb(0xfbbf24))
-                            .child("Preview only  ·  Session draft"),
+                            .child("Launch settings  ·  Session draft"),
                     ),
             );
         let mut networks = div().flex().flex_wrap().gap_2();
@@ -272,7 +267,7 @@ impl Device {
         body = body.child(networks);
         let Some(plan) = plan else {
             return body.child(div().mt_3().text_color(rgb(MUTED)).child(
-                "Choose a link to preview a strict assignment. Host traffic is unchanged.",
+                "Choose a link to preview a launch. No process will start until you confirm.",
             ));
         };
         if !targets.contains(&plan.primary) {
@@ -319,7 +314,11 @@ impl Device {
         }
         let id = key.clone();
         body = body
-            .child(div().mt_3().child("If the primary is unavailable"))
+            .child(
+                div()
+                    .mt_3()
+                    .child("If the primary is unavailable at launch"),
+            )
             .child(choices)
             .child(
                 div()
@@ -354,21 +353,19 @@ impl Device {
             div()
                 .mt_3()
                 .text_color(rgb(MUTED))
-                .child("New connections only · Reachability and DNS are unverified."),
+                .child("Launch preview · One interface for both families. DNS and reachability are unverified."),
         )
-        .child(
-            div()
-                .mt_1()
-                .text_sm()
-                .text_color(rgb(MUTED))
-                .child("If your address changes, existing connections may need to reconnect."),
-        )
+        .child(div().mt_1().text_sm().text_color(rgb(MUTED)).child(
+            "Link changes require a new launch. Existing processes keep their current network.",
+        ))
+        .child(self.launch_panel(key, plan, cx))
         .child(
             control("remove-plan", "Remove draft", false)
                 .mt_3()
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.plans.update(cx, |state, _| {
                         state.drafts.remove(&id);
+                        state.review = None;
                     });
                     cx.notify();
                 })),
@@ -515,6 +512,7 @@ impl Device {
             }
         }
         let mut body = div()
+            .child(self.session_list(cx))
             .child(card)
             .child(
                 div()
@@ -526,13 +524,14 @@ impl Device {
                     .text_color(rgb(MUTED))
                     .mt_1()
                     .mb_3()
-                    .child("Preview only · Drafts last until you close this window."),
+                    .child("Editing a draft never changes a running app. Drafts last until you close this window."),
             );
         body = body.child(
             control("choose-app", "Choose an application  ›", true)
                 .mb_3()
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.tab = 1;
+                    s.installed = true;
                     cx.notify()
                 })),
         );
@@ -657,8 +656,9 @@ mod tests {
             plan.preview(&links, false, false),
             Some(Decision::Route(primary))
         );
+        assert_eq!(plan.preview(&links, true, false), Some(Decision::Block));
         assert_eq!(
-            plan.preview(&links, true, false),
+            plan.preview(&links, true, true),
             Some(Decision::Route(secondary))
         );
         assert_eq!(plan.preview(&links, false, true), Some(Decision::Block));

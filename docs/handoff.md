@@ -1,8 +1,8 @@
 # Lane session handoff
 
-**The isolated M8 milestone is complete.** The user explicitly chose to keep host enforcement open. Lane can preview assignments and validate Linux routing inside disposable namespaces. It cannot apply assignments to desktop applications. Check `git status --short` and `git log -8 --oneline` for later changes.
+**M8.5 is experimental.** The user authorized real workstation tests and chose rootless pasta first. The privileged service is deferred. See [rootless launch](../README.md#launch-on-a-real-network-experimental) and [recovery](host-recovery.md). No host routes or firewall rules were changed. Use the lab for link-loss testing. Never disconnect host interfaces.
 
-The next roadmap item is M9. Keep real accounting separate from simulated history. Never infer app ownership from a display label, PID or draft, and keep unattributed traffic visible.
+The workstation had one active Wi-Fi uplink and no IPv6 default. Verified an HTTPS request and interface-bound TLS socket, strict refusal on down Ethernet, explicit backup, startup default selection and a disposable Wayland calculator. The launcher chooses once. Real simultaneous uplinks, VPN loss, IPv6 egress, automatic migration, arbitrary desktop attachment and production leak guarantees remain open.
 
 ## Working agreements
 
@@ -21,6 +21,7 @@ The next roadmap item is M9. Keep real accounting separate from simulated histor
 | This device | Read-only Linux links, addresses, counters and current-user process groups. Installed apps come from desktop entries. Launcher, Flatpak and game matching is best effort. | `src/discovery/`, `src/ui/device.rs` |
 | Service | Optional unprivileged per-user daemon. Protocol v1 supports status, snapshot and subscription. Both peers check the UID. The GUI falls back to direct scanning and reconnects automatically. | `src/ipc/`, `src/cli.rs`, `packaging/systemd/user/lane.service` |
 | Assignment previews | Expand a live app to select a primary, strict blocking, system fallback or one backup. IPv4 and IPv6 predictions use link state and addresses. Drafts survive tab changes within the window. | `src/ui/device/plans.rs`, `src/routing.rs` |
+| Rootless launch | Review a closed system app, start without arguments and track the selected interface. CLI accepts absolute executable paths and arguments. | `src/launch.rs`, `src/launch/child.rs`, `src/ui/device/plans/sessions.rs` |
 | Routing lab | Streams the fixed CLI checks into the GUI with a summary and expandable details. It never launches selected apps or passes draft identities to the child. | `src/validation.rs`, `src/routing.rs` |
 
 Keep the three data sources separate. Demo preferences, rules and daily totals live in `$XDG_DATA_HOME/lane/demo.sqlite3` or `~/.local/share/lane/demo.sqlite3`. Demo identifiers are fixed array indices. Live inventory and drafts stay in memory. The validator uses synthetic clients, dummy links, paired virtual Ethernet interfaces and isolated resolvers. Live interface rates are real, while per-app traffic and persistent analytics are demo-only.
@@ -46,7 +47,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build --locked
 ```
 
-The isolated milestone passed 36 workspace tests, formatting, Clippy, build and 16 routing checks. The development sandbox blocks Unix sockets and netlink. Run the full suite and validator as an ordinary user with those facilities available. Do not use sudo. See the [README](../README.md) for kernel and helper requirements. If isolation fails, report the limitation and stop the affected check.
+The rootless milestone passed 42 workspace tests, formatting, Clippy, build and 17 routing checks. The development sandbox blocks Unix sockets and netlink. Run the full suite and validator as an ordinary user with those facilities available. Do not use sudo. See the [README](../README.md) for kernel and helper requirements. If isolation fails, report the limitation and stop the affected check.
 
 The GUI was exercised in a temporary Xwayland display at 1200 × 800 and 800 × 550. The lab streamed progress, completed and switched between summary and individual checks. Full keyboard and native Wayland acceptance and remote CI verification remain open.
 

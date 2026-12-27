@@ -48,20 +48,20 @@ pub(crate) fn usable(ip: &IpAddr, v6: bool) -> bool {
     }
 }
 
-fn select<'a>(
-    links: &'a [Interface],
+pub(crate) fn select<'a>(
+    links: impl Iterator<Item = &'a Interface> + Clone,
     primary: &str,
     policy: Policy<&str>,
 ) -> io::Result<&'a Interface> {
     let find = |n: &str| {
         links
-            .iter()
+            .clone()
             .find(|l| l.name == n && (family(l, false) || family(l, true)))
     };
     match policy.resolve(&primary, |n| find(n).is_some()) {
         Decision::Route(n) => find(n),
         Decision::System => {
-            let mut defaults = links.iter().filter(|l| {
+            let mut defaults = links.clone().filter(|l| {
                 (l.default_v4 && family(l, false)) || (l.default_v6 && family(l, true))
             });
             let first = defaults.next();
@@ -109,7 +109,13 @@ fn resolver_setting(setting: &str, interface: &str) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&result.stdout).into_owned())
 }
 
-fn prepare(args: &[OsString]) -> io::Result<Command> {
+pub(crate) struct Prepared {
+    pub command: Command,
+    pub interface: String,
+    pub index: u32,
+}
+
+pub(crate) fn prepare(args: &[OsString]) -> io::Result<Prepared> {
     if Uid::current().is_root()
         || Uid::current() != Uid::effective()
         || Gid::current() != Gid::effective()
@@ -135,7 +141,7 @@ fn prepare(args: &[OsString]) -> io::Result<Command> {
         return Err(fail("Choose an absolute path to an executable file"));
     }
     let links = discover()?;
-    let link = select(&links, primary, policy)?;
+    let link = select(links.iter(), primary, policy)?;
     let interface = name(OsStr::new(&link.name))?;
     for setting in ["dnsovertls", "dnssec"] {
         if !resolver_setting(setting, interface)?
@@ -224,15 +230,25 @@ fn prepare(args: &[OsString]) -> io::Result<Command> {
         .arg(list)
         .arg(program)
         .args(tail);
-    eprintln!("Lane: requesting {interface} for this launch only");
-    Ok(pasta)
+    let index = link.index.ok_or_else(|| fail("Missing interface index"))?;
+    if nix::net::if_::if_nametoindex(interface) != Ok(index) {
+        return Err(fail("Interface changed during launch. Try again."));
+    }
+    Ok(Prepared {
+        command: pasta,
+        interface: interface.to_owned(),
+        index,
+    })
 }
 
 pub fn execute(inside: bool, args: &[OsString]) -> ExitCode {
     let result = if inside {
         child::execute(args)
     } else {
-        prepare(args).and_then(|mut command| Err(command.exec()))
+        prepare(args).and_then(|mut launch| {
+            eprintln!("Lane: requesting {} for this launch only", launch.interface);
+            Err(launch.command.exec())
+        })
     };
     match result {
         Err(error) => {
@@ -259,17 +275,19 @@ mod tests {
     #[test]
     fn strict_never_uses_an_unlisted_network() {
         let mut links = links();
-        assert!(select(&links, "eth0", Policy::Strict).is_err());
+        assert!(select(links.iter(), "eth0", Policy::Strict).is_err());
         assert_eq!(
-            select(&links, "eth0", Policy::Backup("wifi")).unwrap().name,
+            select(links.iter(), "eth0", Policy::Backup("wifi"))
+                .unwrap()
+                .name,
             "wifi"
         );
         assert_eq!(
-            select(&links, "eth0", Policy::Fallback).unwrap().name,
+            select(links.iter(), "eth0", Policy::Fallback).unwrap().name,
             "wifi"
         );
         links[0].running = true;
-        assert!(select(&links, "gone", Policy::Fallback).is_err());
+        assert!(select(links.iter(), "gone", Policy::Fallback).is_err());
     }
     #[test]
     fn dns_uses_only_matching_link_families() {

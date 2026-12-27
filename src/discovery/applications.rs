@@ -152,6 +152,23 @@ impl Catalog {
         catalog
     }
 
+    // Inventory can include per-user entries and service data. A real UI
+    // launch also needs an independent, system-installed native entry.
+    pub fn system_launcher(&self, key: &Identity, title: &str) -> bool {
+        self.desktop_ids.iter().any(|(id, identity)| {
+            if identity != key {
+                return false;
+            }
+            let file = Path::new("/usr/share/applications").join(format!("{id}.desktop"));
+            file.symlink_metadata().is_ok_and(|m| {
+                m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0 && m.len() < 1024 * 1024
+            }) && fs::read_to_string(file).ok().is_some_and(|text| {
+                desktop_entry(&text, id, &[PathBuf::from("/usr/bin")])
+                    .is_some_and(|(system, name)| &system == key && name == title)
+            })
+        })
+    }
+
     // Resolve only explicit application scopes with a known desktop ID. Do not
     // group ordinary descendants of a terminal or launcher by parent PID.
     fn scope_identity(&self, cgroup: &str) -> Option<Identity> {

@@ -392,8 +392,13 @@ impl Device {
             return body.child(format!("Application discovery failed. {error}"));
         }
         body = body.child(div().mb_3().text_color(rgb(MUTED)).text_xs().child(format!(
-            "{} results  ·  Current user  ·  Select an app to preview a network assignment",
-            results.len()
+            "{} {}  ·  Current user  ·  Select an installed app to configure a new launch",
+            results.len(),
+            if results.len() == 1 {
+                "result"
+            } else {
+                "results"
+            }
         )));
         if results.is_empty() {
             return body.child("No matching applications. Try another search or filter.");
@@ -403,11 +408,15 @@ impl Device {
             let active = self.expanded.as_ref() == Some(&identity);
             let draft = self.plans.read(cx).primary(&identity);
             let count = app.pids.len();
-            let status = match count {
-                0 => "Not detected".into(),
-                1 => "1 process".into(),
-                _ => format!("{count} processes"),
-            };
+            let status =
+                self.plans
+                    .read(cx)
+                    .active_label(&identity)
+                    .unwrap_or_else(|| match count {
+                        0 => "Not detected".into(),
+                        1 => "1 process".into(),
+                        _ => format!("{count} processes"),
+                    });
             body = body.child(
                 div()
                     .id(("device-app", i))
@@ -485,11 +494,17 @@ impl Device {
 impl Render for Device {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut tabs = div().flex().flex_wrap().items_center().gap_2().my_4();
+        let active = self.plans.read(cx).active_count();
         for (i, label) in ["Networks", "Applications", "Routing lab"]
             .into_iter()
             .enumerate()
         {
-            tabs = tabs.child(control(("device-tab", i), label, self.tab == i).on_click(
+            let title = if i == 2 && active > 0 {
+                format!("Routing lab  ·  {active} active")
+            } else {
+                label.to_owned()
+            };
+            tabs = tabs.child(control(("device-tab", i), title, self.tab == i).on_click(
                 cx.listener(move |s, _, _, cx| {
                     s.tab = i;
                     cx.notify()
@@ -569,9 +584,10 @@ impl Render for Device {
                     ),
             )
             .child(
-                div().mt_1().text_color(rgb(MUTED)).child(
-                    "Live inventory   ·   Assignment previews only   ·   Host routes unchanged",
-                ),
+                div()
+                    .mt_1()
+                    .text_color(rgb(MUTED))
+                    .child("Live inventory   ·   Rootless launches   ·   Host routes unchanged"),
             )
             .when(self.show_connection, |d| {
                 d.child(

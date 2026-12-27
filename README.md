@@ -22,6 +22,12 @@ Requires unprivileged user namespaces, TUN, pasta with outbound interface suppor
 
 Wayland, PipeWire and PulseAudio sockets are shared when available. The private runtime hides session D-Bus, portals and X11. Some desktop programs need their own profile or cannot run this way. Do not use an app that forwards startup to an existing instance. No privileged installation is needed.
 
+### Start a desktop app
+
+Open **This device → Applications → Installed**. Select a closed native application, choose a network, then use **Review real launch**. Check the executable and policy before choosing **Start application**. The GUI runs a matching system desktop executable under /usr/bin without arguments. The CLI supports additional paths and arguments. Flatpak, shared launchers and custom desktop files are preview-only in the GUI.
+
+The **Routing lab** lists active launchers separately from drafts. The network label identifies the requested interface, not proof of connectivity or a traffic counter. Save work and close the application normally. **Stop** asks for confirmation before terminating the launch group. Closing Lane leaves launched applications running and a new Lane window cannot recover those controls.
+
 ## Inspect this device
 
 Run `cargo run --locked -- --live` or choose **This device** in the demo sidebar. Direct live mode skips the demo database entirely. Using the sidebar pauses the demo until you return. Live inventory stays in memory.
@@ -33,9 +39,9 @@ Default route entries do not guarantee internet connectivity or identify the act
 
 ## Preview app assignments and check Linux routing
 
-In **This device → Applications**, select a running or installed app and choose a primary interface. Pick Strict, System fallback or one backup interface. The preview compares IPv4 and IPv6 behavior with the primary available or down. It uses link state and addresses, so it cannot prove connectivity or DNS isolation. The system fallback result delegates selection to Linux.
+In **This device → Applications**, select a running or installed app and choose a primary interface. Pick Strict, System fallback or one backup interface. The preview compares IPv4 and IPv6 behavior with the primary available or down. It uses link state and addresses, so it cannot prove connectivity or DNS isolation. System fallback requires a single eligible default interface. Missing address families stay blocked on the chosen launch network.
 
-Open **Routing lab** to review, edit or remove drafts. Network cards link back to their drafts. Drafts use the discovered application identity and interface name and index. They live only in this window, survive switching views and are never sent to the service. No host application is rerouted.
+Open **Routing lab** to review, edit or remove drafts. Network cards link back to their drafts. Drafts use the discovered application identity and interface name and index. They live only in this window, survive switching views and are never sent to the service. Editing a draft never reroutes an existing application.
 
 Use **Run isolated checks** in Routing lab or run `cargo run --locked -- validate-routing`. The same fixed test runs regardless of your drafts. Two cooperating processes send to the same destination while Lane assigns their new sockets to links. The lab sends UDP packets on disposable dummy links, checks both address families, changes one client's assignment, tests missing routes and a link outage, and checks recovery. Two additional stock Bash processes run in separate network namespaces and exercise ordinary UDP without socket handoff or marks. A separate test keeps TCP and UDP sockets open across two virtual Ethernet paths and checks what arrives during an outage and after recovery. The address-change test checks which source reaches a synthetic DNS server and whether a second resolver is blocked. Two glibc clients share a temporary local DNS stub. The lab verifies encrypted upstream queries over DNS over TLS (DoT) and DNS over HTTPS (DoH), including outage and recovery. Lane does not launch your apps, consult your DNS service or connect to the internet.
 

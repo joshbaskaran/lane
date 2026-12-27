@@ -1,0 +1,409 @@
+//! A launch is distinct from its editable draft. Only the monitor holding
+//! the unreaped child can terminate its private process group.
+use super::*;
+use crate::discovery::applications::Catalog;
+use rustix::process::{Pid, Signal, kill_process_group};
+use std::{
+    ffi::OsString,
+    os::unix::{fs::MetadataExt, process::CommandExt},
+    path::Path,
+    process::Stdio,
+    sync::mpsc,
+    time::Duration,
+};
+
+pub(super) enum Session {
+    Starting,
+    Active {
+        target: Target,
+        stop: mpsc::Sender<()>,
+        confirm: bool,
+    },
+    Ended(String),
+}
+
+fn invalid(reason: &str) -> io::Error {
+    io::Error::other(reason)
+}
+
+fn supported(path: &Path) -> bool {
+    path.starts_with("/usr/bin")
+        && path
+            .to_str()
+            .is_some_and(|s| s.bytes().all(|b| b.is_ascii_graphic()))
+        && path.canonicalize().is_ok_and(|p| p == path)
+        && path
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.uid() == 0 && m.mode() & 0o6022 == 0)
+}
+
+fn checked_launch(key: &Identity, plan: &Plan) -> io::Result<crate::launch::Prepared> {
+    let Identity::Executable(path) = key else {
+        return Err(invalid("Only native executables are supported"));
+    };
+    if !supported(path) {
+        return Err(invalid(
+            "Expected an installed system executable under /usr/bin",
+        ));
+    }
+    // Never trust a discovery service label or stale process list to launch a program.
+    let catalog = Catalog::load();
+    if !catalog.system_launcher(key, &plan.name) {
+        return Err(invalid(
+            "No matching system desktop entry. Use lane launch for custom programs.",
+        ));
+    }
+    if !catalog
+        .running()?
+        .iter()
+        .any(|a| a.installed && a.identity == *key && a.name == plan.name && a.pids.is_empty())
+    {
+        return Err(invalid(
+            "Close existing instances and check that the installed app is still available.",
+        ));
+    }
+    let mut args = vec![OsString::from(&plan.primary.name)];
+    match &plan.policy {
+        Policy::Strict => {}
+        Policy::Backup(b) => args.extend(["--backup".into(), b.name.clone().into()]),
+        Policy::Fallback => args.push("--fallback".into()),
+    }
+    args.extend(["--".into(), path.as_os_str().to_owned()]);
+    let launch = crate::launch::prepare(&args)?;
+    for target in std::iter::once(&plan.primary).chain(match &plan.policy {
+        Policy::Backup(b) => Some(b),
+        _ => None,
+    }) {
+        if target.name == launch.interface && target.index != Some(launch.index) {
+            return Err(invalid(
+                "Network identity changed. Select the interface again.",
+            ));
+        }
+    }
+    Ok(launch)
+}
+
+fn monitor(
+    key: &Identity,
+    plan: &Plan,
+    events: &async_channel::Sender<Session>,
+) -> io::Result<String> {
+    supervise(checked_launch(key, plan)?, events)
+}
+
+fn supervise(
+    mut launch: crate::launch::Prepared,
+    events: &async_channel::Sender<Session>,
+) -> io::Result<String> {
+    let (stop, requests) = mpsc::channel();
+    let mut child = launch
+        .command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let target = Target {
+        name: launch.interface,
+        index: Some(launch.index),
+    };
+    let _ = events.send_blocking(Session::Active {
+        target,
+        stop,
+        confirm: false,
+    });
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(if status.success() {
+                "Session ended".into()
+            } else {
+                format!("Launch ended ({status}). Check application and network support.")
+            });
+        }
+        match requests.recv_timeout(Duration::from_millis(300)) {
+            Ok(()) => {
+                // Only this worker reaps the child. Its group ID cannot be recycled here.
+                kill_process_group(Pid::from_child(&child), Signal::TERM)?;
+                child.wait()?;
+                return Ok("Session stopped".into());
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                child.wait()?;
+                return Ok("Session ended".into());
+            }
+        }
+    }
+}
+
+impl Plans {
+    pub(in crate::ui::device) fn active_count(&self) -> usize {
+        self.sessions
+            .values()
+            .filter(|s| matches!(s, Session::Active { .. }))
+            .count()
+    }
+    pub(in crate::ui::device) fn active_label(&self, key: &Identity) -> Option<String> {
+        match self.sessions.get(key)? {
+            Session::Starting => Some("Starting…".into()),
+            Session::Active { target, .. } => Some(format!("Launch · {}", target.name)),
+            Session::Ended(_) => None,
+        }
+    }
+
+    fn start(&mut self, key: Identity, plan: Plan, cx: &mut Context<Self>) {
+        if self.active_label(&key).is_some()
+            || self.drafts.get(&key) != Some(&plan)
+            || self.review.take() != Some((key.clone(), plan.clone()))
+        {
+            return;
+        }
+        self.sessions.insert(key.clone(), Session::Starting);
+        cx.notify();
+        let (events, updates) = async_channel::unbounded();
+        let id = key.clone();
+        // A long-running application must not occupy GPUI's worker pool.
+        if let Err(e) = std::thread::Builder::new()
+            .name("lane-launch".into())
+            .spawn(move || {
+                let message = monitor(&id, &plan, &events)
+                    .unwrap_or_else(|e| format!("Launch stopped · {e}"));
+                let _ = events.send_blocking(Session::Ended(message));
+            })
+        {
+            self.sessions.insert(key, Session::Ended(e.to_string()));
+            return;
+        }
+        cx.spawn(async move |weak, cx| {
+            while let Ok(update) = updates.recv().await {
+                if weak
+                    .update(cx, |s, cx| {
+                        s.sessions.insert(key.clone(), update);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+impl Device {
+    pub(super) fn launch_panel(&self, key: &Identity, plan: &Plan, cx: &Context<Self>) -> Div {
+        let state = self.plans.read(cx);
+        let mut panel = div().mt_3().p_3().rounded_md().bg(rgb(0x202c30));
+        if let Some(status) = state.active_label(key) {
+            return panel.child(format!("{status} · Manage this session in Routing lab."));
+        }
+        if let Some(Session::Ended(message)) = state.sessions.get(key) {
+            panel = panel.child(div().mb_2().child(message.clone()));
+        }
+        let Some(app) = self.apps.iter().find(|a| a.identity == *key && a.installed) else {
+            return panel.child("Select a native app under Installed to launch it with Lane.");
+        };
+        let Identity::Executable(path) = key else {
+            return panel.child("This launcher supports previews only. Flatpak and shared launchers are not supported.");
+        };
+        if !path.starts_with("/usr/bin") {
+            return panel.child("For custom executables use lane launch in a terminal.");
+        }
+        if !app.pids.is_empty() {
+            return panel.child("Close the running app first. Lane will never close it for you.");
+        }
+        let id = key.clone();
+        let draft = plan.clone();
+        if state
+            .review
+            .as_ref()
+            .is_some_and(|(k, p)| k == key && p == plan)
+        {
+            let confirm = control("confirm-launch", "Start application", true).on_click(
+                cx.listener(move |s, _, _, cx| {
+                    s.plans
+                        .update(cx, |state, cx| state.start(id.clone(), draft.clone(), cx));
+                }),
+            );
+            let cancel =
+                control("cancel-launch", "Cancel", false).on_click(cx.listener(|s, _, _, cx| {
+                    s.plans.update(cx, |state, cx| {
+                        state.review = None;
+                        cx.notify();
+                    });
+                }));
+            let policy = match &plan.policy {
+                Policy::Strict => format!("{} only", plan.primary.name),
+                Policy::Backup(link) => format!("{} or backup {}", plan.primary.name, link.name),
+                Policy::Fallback => format!("{} or the system default", plan.primary.name),
+            };
+            let warning = "Experimental · Real network and file access. Restricted LAN and desktop services. Private DNS settings.";
+            panel
+                .child(format!(
+                    "Start {} without arguments?  ·  {policy}",
+                    path.display()
+                ))
+                .child(div().mt_2().mb_2().child(warning))
+                .child(div().flex().gap_2().child(confirm).child(cancel))
+        } else {
+            panel.child(
+                control("review-launch", "Review real launch  ›", true).on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        s.plans.update(cx, |state, cx| {
+                            state.review = Some((id.clone(), draft.clone()));
+                            cx.notify();
+                        });
+                    },
+                )),
+            )
+        }
+    }
+
+    pub(super) fn session_list(&self, cx: &Context<Self>) -> Div {
+        let plans = self.plans.read(cx);
+        let mut body = div();
+        for (i, (key, session)) in plans.sessions.iter().enumerate() {
+            let Session::Active {
+                target, confirm, ..
+            } = session
+            else {
+                continue;
+            };
+            let id = key.clone();
+            let live = self
+                .links
+                .iter()
+                .any(|l| Target::from(&l.info) == *target && l.info.running && l.info.up);
+            let mut row = div()
+                .mb_3()
+                .p_3()
+                .bg(rgb(PANEL))
+                .rounded_lg()
+                .flex()
+                .items_center()
+                .gap_2();
+            if *confirm {
+                let cancel_id = id.clone();
+                row = row.child(control(("keep-session", i), "Cancel", false).on_click(
+                    cx.listener(move |s, _, _, cx| {
+                        s.plans.update(cx, |state, cx| {
+                            if let Some(Session::Active { confirm, .. }) =
+                                state.sessions.get_mut(&cancel_id)
+                            {
+                                *confirm = false;
+                                cx.notify();
+                            }
+                        });
+                    }),
+                ));
+            }
+            let detail = if *confirm {
+                "Unsaved work may be lost. Click again to stop."
+            } else if live {
+                "Launcher running · Close the app normally to finish."
+            } else {
+                "Link unavailable or changed · Close and relaunch."
+            };
+            body = body.child(
+                row.child(
+                    div()
+                        .flex_1()
+                        .child(format!("{}  ·  {}", key.label(), target.name))
+                        .child(div().text_xs().text_color(rgb(MUTED)).child(detail)),
+                )
+                .child(
+                    control(
+                        ("end-session", i),
+                        if *confirm { "Confirm stop" } else { "Stop…" },
+                        false,
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.plans.update(cx, |state, cx| {
+                            if let Some(Session::Active { confirm, stop, .. }) =
+                                state.sessions.get_mut(&id)
+                            {
+                                if *confirm {
+                                    let _ = stop.send(());
+                                }
+                                *confirm = !*confirm;
+                                cx.notify();
+                            }
+                        });
+                    })),
+                ),
+            );
+        }
+        body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Catalog, Identity, Path, Plans, Session, Target, mpsc, supported};
+
+    #[test]
+    fn stop_reaps_only_the_managed_group() {
+        let (events, updates) = async_channel::unbounded();
+        let mut command = std::process::Command::new("/usr/bin/sleep");
+        command.arg("5");
+        let launch = crate::launch::Prepared {
+            command,
+            interface: "test".into(),
+            index: 1,
+        };
+        let worker = std::thread::spawn(move || super::supervise(launch, &events));
+        let Session::Active { stop, target, .. } = updates.recv_blocking().unwrap() else {
+            panic!("missing launch event")
+        };
+        assert_eq!(target.name, "test");
+        stop.send(()).unwrap();
+        assert_eq!(worker.join().unwrap().unwrap(), "Session stopped");
+    }
+
+    #[test]
+    fn active_session_is_independent_of_draft_changes() {
+        let key = Identity::Desktop("fixture".into());
+        let mut state = Plans::default();
+        let (stop, _) = mpsc::channel();
+        state.sessions.insert(
+            key.clone(),
+            Session::Active {
+                target: Target {
+                    name: "wifi".into(),
+                    index: Some(3),
+                },
+                stop,
+                confirm: false,
+            },
+        );
+        state.assign(
+            key.clone(),
+            "Example".into(),
+            Target {
+                name: "eth0".into(),
+                index: Some(5),
+            },
+        );
+        assert_eq!(state.active_count(), 1);
+        assert_eq!(state.primary(&key), Some("eth0"));
+        assert_eq!(state.active_label(&key).as_deref(), Some("Launch · wifi"));
+        state.drafts.remove(&key);
+        assert!(state.active_label(&key).is_some());
+        state
+            .sessions
+            .insert(key.clone(), Session::Ended("closed".into()));
+        assert!(state.active_label(&key).is_none());
+        assert_eq!(state.active_count(), 0);
+    }
+
+    #[test]
+    fn refuse_service_only_identities_and_user_paths() {
+        assert!(!supported(Path::new("/tmp/example")));
+        assert!(!supported(Path::new("/usr/bin/../bin/true")));
+        assert!(
+            !Catalog::default()
+                .system_launcher(&Identity::Executable("/usr/bin/true".into()), "Example")
+        );
+    }
+}
