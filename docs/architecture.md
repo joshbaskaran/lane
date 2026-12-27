@@ -15,3 +15,9 @@ Aggregate byte counters locally in SQLite off the UI thread. Separate one-second
 The demo opens its own SQLite database before starting GPUI. Bundled rusqlite supplies transactional updates without a separately installed SQLite runtime. Serde and serde_json encode typed settings in one validated snapshot. The database uses fixed demo application and network indices, independent of editable labels. Preserve their order or migrate the database before changing these identifiers.
 
 A worker serializes updates, accumulates each completed simulated second into UTC daily counters and drains pending changes on normal shutdown. The UI uses a bounded daily cache for filtering. A future real service needs separate storage with stable application and connection identities.
+
+## Read-only Linux discovery
+
+The live view samples in a GPUI background task with a three-second delay between scans. The nix crate provides safe access to getifaddrs and the current UID. Sysfs supplies interface metadata and byte counters, including a link-only fallback if address enumeration is denied. Procfs provides visible default routes. Rate calculations use monotonic time and discard intervals across counter resets or interface replacement.
+
+The process inventory reads current-user executable links and cgroup metadata. It matches visible XDG desktop launchers and recognizes some systemd application scopes and Flatpak IDs. It does not execute launcher commands, collect process command lines or persist the inventory. Desktop labels, paths, PIDs and scope names are display hints only. Future routing requires verified ownership and identity in the service.

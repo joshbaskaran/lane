@@ -2,9 +2,20 @@
 
 Every app, its own connection.
 
-Lane is a Linux desktop prototype built with Rust and GPUI. **All data and network changes are simulated.** No service or elevated privileges are required.
+Lane is a Linux desktop prototype built with Rust and GPUI. **This device** shows real Linux data. Routing and per-application traffic remain simulated in the demo. No service or elevated privileges are required.
 
 Run `cargo run --locked -- --demo` from a Wayland or X11 desktop with a current stable Rust toolchain, native build tools, pkg-config and Linux graphics development libraries. Launching without arguments also opens the demo.
+
+## Inspect this device
+
+Run `cargo run --locked -- --live` or choose **This device** in the demo sidebar. Direct live mode skips the demo database entirely. Using the sidebar pauses the demo until you return. Live inventory stays in memory.
+
+- **Networks** shows link status, IPv4 and IPv6 addresses, default route entries when visible, and receive/transmit speeds based on Linux interface counters. Allow two samples for rates and three for graphs. Each graph holds up to 60 sampling intervals, roughly three minutes. Choose **Show internal** to include loopback and common container interfaces.
+- **Applications** lists accessible running processes for your user, grouped by executable or recognized application scope. Switch to **Installed** for desktop launchers. Search by name, path or application ID and expand a row to see process IDs.
+
+Default route entries do not guarantee internet connectivity or identify the actual route of an application. Traffic crossing a tunnel may also appear on its underlying interface. Discovery is best effort. Launchers, shared interpreters, games, containers and Wine or Proton applications can be grouped incorrectly or appear separately. No live rules are applied.
+
+## Simulate routing
 
 Select Firefox’s network, choose Ethernet, then disconnect Ethernet. Firefox should show Blocked while apps on System default move to Wi-Fi. Reconnect Ethernet and check Usage to see accumulated downloads and uploads. Closing the window resets live counters. Daily history persists separately.
 

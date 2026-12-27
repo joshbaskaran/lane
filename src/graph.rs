@@ -34,6 +34,16 @@ pub fn values(t: Traffic, live: bool) -> Div {
 
 // Separate half-height scales keep small uploads visible during large downloads.
 pub fn graph(history: &History, current: Traffic, height: f32) -> impl IntoElement {
+    sampled_graph(history, current, height, WINDOW)
+}
+
+pub fn sampled_graph(
+    history: &History,
+    current: Traffic,
+    height: f32,
+    available: usize,
+) -> impl IntoElement {
+    let start = WINDOW.saturating_sub(available);
     let samples = *history;
     canvas(
         |_, _, _| (),
@@ -48,7 +58,7 @@ pub fn graph(history: &History, current: Traffic, height: f32) -> impl IntoEleme
             }
             for (color, sign) in [(DOWN, -1.), (UP, 1.)] {
                 let series = || {
-                    samples
+                    samples[start..]
                         .iter()
                         .chain([&current])
                         .map(|t| if color == DOWN { t.down } else { t.up })
@@ -58,10 +68,12 @@ pub fn graph(history: &History, current: Traffic, height: f32) -> impl IntoEleme
                     continue;
                 }
                 let mut area = PathBuilder::fill();
-                area.move_to(point(bounds.left(), mid));
+                let origin = bounds.left() + bounds.size.width * (start as f32 / WINDOW as f32);
+                area.move_to(point(origin, mid));
                 let mut line = PathBuilder::stroke(px(1.6));
                 for (i, value) in series().enumerate() {
-                    let x = bounds.left() + bounds.size.width * (i as f32 / WINDOW as f32);
+                    let x =
+                        bounds.left() + bounds.size.width * ((i + start) as f32 / WINDOW as f32);
                     let p = point(x, mid + half * (sign * value as f32 / peak));
                     area.line_to(p);
                     if i == 0 {

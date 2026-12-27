@@ -17,6 +17,7 @@ impl Dashboard {
         let demo = Demo::with_rules(prefs.rules, prefs.policies);
         Self {
             demo,
+            device: None,
             store,
             record: prefs.record,
             retention: prefs.retention,

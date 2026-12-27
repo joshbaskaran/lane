@@ -1,4 +1,5 @@
 mod applications;
+pub(crate) mod device;
 pub(crate) mod networks;
 mod settings;
 mod usage;
@@ -24,6 +25,7 @@ const MUTED: u32 = 0x9ba4ae;
 
 pub struct Dashboard {
     pub demo: Demo,
+    device: Option<Entity<device::Device>>,
     store: crate::storage::Store,
     record: bool,
     retention: i64,
@@ -119,9 +121,10 @@ impl Render for Dashboard {
                     } else {
                         label
                     },
-                    self.page == i,
+                    self.device.is_none() && self.page == i,
                 )
                 .on_click(cx.listener(move |s, _, _, cx| {
+                    s.device = None;
                     s.page = i;
                     s.confirm_clear = false;
                     s.inspector = None;
@@ -130,6 +133,39 @@ impl Render for Dashboard {
                     cx.notify()
                 })),
             );
+        }
+        nav = nav.child(
+            div()
+                .mt_3()
+                .border_t_1()
+                .border_color(rgb(0x30363a))
+                .pt_3()
+                .child(
+                    control(
+                        "device",
+                        if compact { "◉" } else { "◉   This device" },
+                        self.device.is_some(),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.selected = None;
+                        s.inspector = None;
+                        s.editing = None;
+                        if s.device.is_none() {
+                            s.device = Some(cx.new(|cx| device::Device::new(window, cx)));
+                        }
+                        cx.notify();
+                    })),
+                ),
+        );
+        if let Some(device) = &self.device {
+            return div()
+                .size_full()
+                .flex()
+                .bg(rgb(0x111315))
+                .text_color(rgb(0xf1f3f5))
+                .text_sm()
+                .child(nav)
+                .child(div().flex_1().min_w_0().h_full().child(device.clone()));
         }
         let live = !self.hide_rates && self.page != 3;
         let mut body = div()

@@ -3,6 +3,9 @@ use crate::{demo::Policy, storage::Preferences};
 
 impl Dashboard {
     pub fn advance(&mut self) {
+        if self.device.is_some() {
+            return;
+        }
         self.demo.advance();
         if let Some(sample) = self.demo.recent().next_back() {
             self.store.tick(*sample);

@@ -1,4 +1,5 @@
 mod demo;
+mod discovery;
 mod filter;
 mod graph;
 mod storage;
@@ -8,15 +9,18 @@ use std::{process::ExitCode, time::Duration};
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if !args.is_empty() && args != ["--demo"] {
-        eprintln!("Usage: lane [--demo]");
+    let live = args == ["--live"];
+    if !args.is_empty() && args != ["--demo"] && !live {
+        eprintln!(
+            "Usage: lane [--demo | --live]\n  --live   Inspect local networks and applications (read-only)\n  --demo   Simulate routing and usage (default)"
+        );
         return if args == ["--help"] {
             ExitCode::SUCCESS
         } else {
             ExitCode::from(2)
         };
     }
-    let store = storage::Store::open();
+    let store = (!live).then(storage::Store::open);
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
         gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
@@ -32,12 +36,23 @@ fn main() -> ExitCode {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(800.), px(550.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Lane · Demo".into()),
+                    title: Some(
+                        if live {
+                            "Lane · This device"
+                        } else {
+                            "Lane · Demo"
+                        }
+                        .into(),
+                    ),
                     ..Default::default()
                 }),
                 ..Default::default()
             },
             move |window, cx| {
+                let Some(store) = store else {
+                    let view = cx.new(|cx| ui::device::Device::new(window, cx));
+                    return cx.new(|cx| gpui_component::Root::new(view, window, cx));
+                };
                 let view = cx.new(|cx: &mut Context<ui::Dashboard>| {
                     cx.spawn(async move |weak, cx| {
                         loop {
