@@ -313,7 +313,14 @@ impl Device {
             div()
                 .mt_3()
                 .text_color(rgb(MUTED))
-                .child("Based on link state and addresses. Reachability and DNS are unverified."),
+                .child("New connections only · Reachability and DNS are unverified."),
+        )
+        .child(
+            div()
+                .mt_1()
+                .text_sm()
+                .text_color(rgb(MUTED))
+                .child("If your address changes, existing connections may need to reconnect."),
         )
         .child(
             control("remove-plan", "Remove draft", false)
@@ -337,7 +344,8 @@ impl Device {
         };
         let summary = match &plans.check {
             Check::Idle => {
-                "Compare marked sockets with ordinary UDP from two isolated launches.".to_owned()
+                "Test new and open TCP and UDP sockets through a link switch, outage and recovery."
+                    .to_owned()
             }
             Check::Running => "Checking IPv4 and IPv6 on disposable links…".to_owned(),
             Check::Finished { lines, success } => {
@@ -381,6 +389,14 @@ impl Device {
                     .child("Lab only · No desktop apps are launched or rerouted."),
             );
         if let Check::Finished { lines, .. } = &plans.check {
+            if matches!(plans.check, Check::Finished { success: true, .. }) {
+                card = card.child(
+                    div().mt_3().p_3().rounded_md().bg(rgb(0x202c30))
+                        .child("What happened during the outage?")
+                        .child(div().mt_1().text_sm().child("New TCP connections and UDP sends failed. Open TCP queued data until the route returned."))
+                        .child(div().mt_1().text_sm().text_color(rgb(MUTED)).child("Both endpoints kept the same IP addresses in this test.")),
+                );
+            }
             for line in lines {
                 let (text, color) = match line.strip_prefix("PASS  ") {
                     Some(text) => (format!("✓   {text}"), ACCENT),

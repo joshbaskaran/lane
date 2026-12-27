@@ -61,3 +61,13 @@ After the marked tests, Lane creates two fresh network namespaces inside the dis
 The launch namespace defines the application group. This keeps identical executables independent without trusting labels or looking up PIDs. For each family a rule selects table 103, followed by a terminal unreachable rule and then a working main default on B. Lane changes only the selected namespace's table through A, B, missing and A. Each probe requires a successful write and one TX increment on the chosen link alone, or a failed write and no increments when blocked. The peer stays on B and the other address family stays on A.
 
 Closing the input pipes ends the shells. Process exit releases the anonymous namespaces and dummy links. No persistent mounts, host routes, cgroups or firewall changes are involved. This tests new sockets created inside a launch group. It cannot classify an existing desktop process, separate a helper from its group, or contain a socket passed from elsewhere. Real network connectivity and DNS remain untested.
+
+### Open sockets and TCP delivery
+
+For each address family the validator creates a fresh pair of anonymous network namespaces with two virtual Ethernet pairs. It moves only newly created peer links via a descriptor for the receiver namespace. Closing the sockets and descriptors and exiting releases both namespaces. No host cleanup is required.
+
+Stable loopback addresses, permanent neighbor entries and explicit routes in both directions let the endpoints retain their addresses across paths. The lab verifies received bytes and transmit counters on A and then B using the same TCP stream and connected UDP socket. It also opens a fresh TCP connection on B.
+
+The validator brings B down and withdraws the client policy route. A terminal unreachable rule protects the working main route on A. A new TCP connect and an existing UDP send must return network unreachable. The TCP write must succeed locally while the receiver sees no bytes for 350 ms and A transmits no packets. After restoring routes via A, the receiver must obtain the queued byte within four seconds. Both sockets must work again and a new TCP handshake must complete.
+
+These results cover a short outage with explicit route withdrawal and stable addresses. They do not establish behavior after an address or NAT change, long retransmission timeouts, or link loss before policy updates. The socket checks run in the validator independently of the Bash launch fixture.
