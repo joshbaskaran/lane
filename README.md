@@ -15,6 +15,35 @@ Run `cargo run --locked -- --live` or choose **This device** in the demo sidebar
 
 Default route entries do not guarantee internet connectivity or identify the actual route of an application. Traffic crossing a tunnel may also appear on its underlying interface. Discovery is best effort. Launchers, shared interpreters, games, containers and Wine or Proton applications can be grouped incorrectly or appear separately. No live rules are applied.
 
+## Optional discovery service
+
+The live view connects automatically to a read-only service running under your Linux account. Open the connection badge in **This device** for the source, protocol and update count. If the service stops, Lane continues local discovery and retries automatically. The graph starts a new sampling interval when the source changes.
+
+To try the service from a checkout, run `cargo run --locked -- daemon` in one terminal. Leave it running and use another terminal for the following commands.
+
+```sh
+cargo run --locked -- status
+cargo run --locked -- networks
+cargo run --locked -- applications
+cargo run --locked -- --live
+```
+
+Press Ctrl+C in the first terminal to stop the daemon. The three CLI queries require a running service and exit with status 1 when it is unavailable. The GUI also works on its own. Neither mode changes routing.
+
+### Run in the background with systemd
+
+The optional [user unit](packaging/systemd/user/lane.service) assumes the standard Cargo install location. Adjust its executable path if your Cargo home differs. Stop any manually started daemon before enabling the unit.
+
+```sh
+cargo install --locked --path .
+install -Dm644 packaging/systemd/user/lane.service ~/.config/systemd/user/lane.service
+systemctl --user daemon-reload
+systemctl --user enable --now lane.service
+lane status
+```
+
+Use `systemctl --user restart lane.service` after updating Lane. To stop the service and disable automatic startup, run `systemctl --user disable --now lane.service`. The daemon refuses root privileges. The live inventory stays in memory and is available only to processes running under your user ID.
+
 ## Simulate routing
 
 Select Firefox’s network, choose Ethernet, then disconnect Ethernet. Firefox should show Blocked while apps on System default move to Wi-Fi. Reconnect Ethernet and check Usage to see accumulated downloads and uploads. Closing the window resets live counters. Daily history persists separately.

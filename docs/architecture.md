@@ -2,7 +2,7 @@
 
 Start with one Rust 2024 workspace package. Extract libraries when needed. GPUI renders the desktop, gpui_platform provides Linux windowing and gpui-component supplies controls. Keep the demo model independent of rendering.
 
-Ship one Cargo executable with embedded resources and standard system libraries. The unprivileged UI and CLI will share a versioned, length-prefixed Unix socket protocol. Authenticate peer credentials and authorize each operation. Polkit setup will install a root-owned service copy for systemd. Check version compatibility on reconnect.
+Ship one Cargo executable with embedded resources and standard system libraries. The unprivileged UI and CLI share a versioned, length-prefixed Unix socket protocol. Authenticate peer credentials and authorize each operation. Polkit setup will install a root-owned service copy for systemd. Check version compatibility on reconnect.
 
 ## Feasibility gates
 
@@ -18,6 +18,22 @@ A worker serializes updates, accumulates each completed simulated second into UT
 
 ## Read-only Linux discovery
 
-The live view samples in a GPUI background task with a three-second delay between scans. The nix crate provides safe access to getifaddrs and the current UID. Sysfs supplies interface metadata and byte counters, including a link-only fallback if address enumeration is denied. Procfs provides visible default routes. Rate calculations use monotonic time and discard intervals across counter resets or interface replacement.
+The service and direct discovery use a common scanner with a three-second delay between scans. The nix crate provides safe access to getifaddrs and the current UID. Sysfs supplies interface metadata and byte counters, including a link-only fallback if address enumeration is denied. Procfs provides visible default routes. Rate calculations use monotonic time and discard intervals across counter resets or interface replacement.
 
 The process inventory reads current-user executable links and cgroup metadata. It matches visible XDG desktop launchers and recognizes some systemd application scopes and Flatpak IDs. It does not execute launcher commands, collect process command lines or persist the inventory. Desktop labels, paths, PIDs and scope names are display hints only. Future routing requires verified ownership and identity in the service.
+
+## Discovery service and protocol v1
+
+The current daemon runs as the desktop user. It binds an abstract Linux Unix stream socket named `lane.discovery.<uid>` in the local network namespace. Both endpoints check the kernel-provided peer UID before exchanging data. This trusts processes running as that user. It does not authorize privileged operations. The daemon rejects root and mismatched real and effective UIDs.
+
+Each connection starts with one request. Messages use a four-byte big-endian length followed by UTF-8 JSON. Requests are limited to 1 KiB and responses to 8 MiB. The server replies with protocol version, release and uptime. A mismatched version ends the exchange before inventory is sent.
+
+| Operation | After the status reply |
+| --- | --- |
+| Status | Close the connection |
+| Snapshot | Return one inventory snapshot and close |
+| Subscribe | Stream snapshots until disconnect |
+
+At most 16 connections are served concurrently. The scanner sleeps when idle and shares each encoded snapshot across subscribers. Each client has a single pending slot, so slow readers can miss samples without blocking other windows. Reads and writes have eight-second socket timeouts. The GUI uses a dedicated reader thread and a bounded async-channel so GPUI never waits on socket I/O. It falls back to direct discovery on error and retries on the next scan. The UI discards rate baselines when changing sources because elapsed times use different monotonic origins.
+
+Application and network discovery failures travel independently. Executable identities preserve Linux filename bytes. Snapshots include current-user application IDs, paths, process IDs, link addresses and interface counters. The service never opens the demo database or applies assignments.

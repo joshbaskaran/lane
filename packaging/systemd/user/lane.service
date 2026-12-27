@@ -1,0 +1,13 @@
+[Unit]
+Description=Lane read-only network and application discovery
+
+[Service]
+Type=exec
+ExecStart=%h/.cargo/bin/lane daemon
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

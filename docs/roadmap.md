@@ -5,7 +5,7 @@ Current prototype — Six navigable views, simulated assignments, network availa
 - M1 — Desktop shell and navigation. Follow up with icons and accessibility.
 - M2–M5 — Interactive simulation, assignment, networks, usage, rules and preferences. Verify failure behavior and usability before connecting real controls.
 - M6 — Read-only interface discovery, current-user executable grouping, desktop entries and recognized application scopes are available in This device. Broader launcher and game identification and stable identities for enforcement remain open.
-- M7 — Authorized service and IPC.
+- M7 — Per-user read-only daemon, authenticated Unix socket, streaming snapshots, CLI queries, UI fallback and optional systemd user unit implemented. Privileged installation, Polkit authorization and routing operations remain open.
 - M8 — Isolated routing validation and recovery.
 - M9 — Real counters and persistent history.
 - M10 — Setup, tray and CLI.
