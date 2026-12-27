@@ -163,6 +163,17 @@ impl Plan {
     }
 }
 
+fn lab_observation(label: &'static str, detail: &'static str) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .mt_2()
+        .gap_2()
+        .text_sm()
+        .child(div().w(px(76.)).text_color(rgb(ACCENT)).child(label))
+        .child(div().flex_1().child(detail))
+}
+
 fn preview_label(result: Option<Decision<Target>>) -> Div {
     let (label, color) = match result {
         None => ("Unknown".to_string(), MUTED),
@@ -344,7 +355,7 @@ impl Device {
         };
         let summary = match &plans.check {
             Check::Idle => {
-                "Test new and open TCP and UDP sockets through a link switch, outage and recovery."
+                "Check link switches, address changes and DNS isolation over IPv4 and IPv6."
                     .to_owned()
             }
             Check::Running => "Checking IPv4 and IPv6 on disposable links…".to_owned(),
@@ -388,13 +399,19 @@ impl Device {
                     .text_color(rgb(MUTED))
                     .child("Lab only · No desktop apps are launched or rerouted."),
             );
-        if let Check::Finished { lines, .. } = &plans.check {
-            if matches!(plans.check, Check::Finished { success: true, .. }) {
+        if let Check::Finished { lines, success } = &plans.check {
+            if *success {
                 card = card.child(
-                    div().mt_3().p_3().rounded_md().bg(rgb(0x202c30))
-                        .child("What happened during the outage?")
-                        .child(div().mt_1().text_sm().child("New TCP connections and UDP sends failed. Open TCP queued data until the route returned."))
-                        .child(div().mt_1().text_sm().text_color(rgb(MUTED)).child("Both endpoints kept the same IP addresses in this test.")),
+                    div()
+                        .mt_3()
+                        .p_3()
+                        .rounded_md()
+                        .bg(rgb(0x202c30))
+                        .child("What the lab observed")
+                        .child(lab_observation("Same IP", "Open TCP queued data during the outage and delivered it after recovery."))
+                        .child(lab_observation("New IP", "The lab blocked the old source. Reconnecting used the new address."))
+                        .child(lab_observation("DNS", "Local test resolvers stayed separate. The alternate resolver was blocked."))
+                        .child(div().mt_2().text_sm().text_color(rgb(MUTED)).child("Your device’s DNS settings were not tested.")),
                 );
             }
             for line in lines {

@@ -1,4 +1,5 @@
-//! Real endpoints with stable addresses across two disposable paths.
+//! Real endpoints across two disposable paths.
+mod dns;
 use super::{LINKS, Lab, fail, sent};
 use nix::sched::{CloneFlags, setns, unshare};
 use nix::sys::{
@@ -194,6 +195,12 @@ pub(super) fn run(out: &mut impl Write) -> io::Result<()> {
         writeln!(
             out,
             "PASS  {label} · open TCP and UDP switched links · queued TCP arrived after recovery"
+        )?;
+        dns::run(family, local, peer)
+            .map_err(|e| fail(format!("{label} address and DNS isolation: {e}")))?;
+        writeln!(
+            out,
+            "PASS  {label} · new source verified · local DNS isolated · UDP and TCP fallback blocked"
         )?;
     }
     Ok(())

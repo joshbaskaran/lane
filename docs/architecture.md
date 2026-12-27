@@ -71,3 +71,13 @@ Stable loopback addresses, permanent neighbor entries and explicit routes in bot
 The validator brings B down and withdraws the client policy route. A terminal unreachable rule protects the working main route on A. A new TCP connect and an existing UDP send must return network unreachable. The TCP write must succeed locally while the receiver sees no bytes for 350 ms and A transmits no packets. After restoring routes via A, the receiver must obtain the queued byte within four seconds. Both sockets must work again and a new TCP handshake must complete.
 
 These results cover a short outage with explicit route withdrawal and stable addresses. They do not establish behavior after an address or NAT change, long retransmission timeouts, or link loss before policy updates. The socket checks run in the validator independently of the Bash launch fixture.
+
+### Source changes and DNS isolation
+
+A fresh pair of disposable namespaces per address family uses only numeric documentation addresses and loopback. Synthetic listeners on port 53 exchange a fixed A query for `lane.test` and an NXDOMAIN reply over UDP and length-prefixed TCP. No DNS configuration, mounts or host services change. Closing the sockets and releasing the namespaces removes the listeners and routes.
+
+The alternate resolver must answer through the main table before the terminal unreachable rule is installed. The rule then prevents fallback both with and without a selected route. The validator checks client errors and the alternate listener queues. During upstream loss, a loopback resolver still answers while a listener at the same loopback address in the other namespace stays idle.
+
+Before switching routes, the lab explicitly rejects the old source while that address is still assigned. The existing UDP send fails and the old TCP receiver gets no queued query during bounded checks before and after recovery. Fresh sockets use the new source as observed by the server. The lab removes the old address, withdraws and restores the selected route, and repeats the exchange.
+
+This tests an explicit lab policy. Changing the preferred source alone does not guarantee that existing sockets stop sending. Applications may need to reconnect. Direct port 53 checks do not establish isolation for system resolver IPC, shared caches, encrypted DNS or a desktop application's resolver selection.
