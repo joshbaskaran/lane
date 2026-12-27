@@ -45,3 +45,11 @@ Run `cargo run --locked -- validate-routing` as an ordinary Linux user with ipro
 The test creates two disconnected dummy links. Four cooperating UDP clients set socket marks that select policy rules. Strict and priority rules terminate with unreachable after exhausting their tables. Fallback permits the main table. The test compares source addresses and transmit counters with the shared policy model, exercises per-client reassignment and rollback, removes IPv6 routes, drops a link and restores it. The namespace and routes disappear on process exit, including early failures. Interrupting the check requires no host route cleanup.
 
 This validates new marked sockets only. Production needs trusted process attribution, existing socket handling, TCP, DNS, LAN and localhost checks, failure recovery and explicit authorization before host enforcement.
+
+### Two-process fixture
+
+Two direct children of the single-threaded validator run the same executable. Each hands a fresh UDP socket to the parent over a private Unix stream (SCM_RIGHTS). The parent checks kernel sender credentials (SO_PASSCRED) against the specific unreaped child and compares the executable device and inode with its own running image. Waiting to reap until teardown prevents PID reuse during the exchange. A different sender, including a descendant, fails the check. A missing executable or closed channel stops validation. No process names or desktop labels enter the decision.
+
+The parent sets SO_MARK before acknowledging the socket. Each child connects and sends to the same target in turn. The parent checks the shared socket's source address and the expected link's TX counter. The selected child moves A → B → A while its peer stays on B. Closing the channels stops the workers.
+
+This requires trusted fixture code. Credentials identify the sender at handoff and cannot establish who created or later uses a descriptor. Executable sampling cannot prevent subsequent exec or a client changing its own mark. Transparent classification for arbitrary applications remains open.

@@ -335,7 +335,7 @@ impl Device {
             Check::Finished { success: true, .. } => ("Passed  ·  Run again", ACCENT),
             Check::Finished { success: false, .. } => ("Incomplete  ·  Retry", 0xfbbf24),
         };
-        let explanation = "Tests four marked UDP clients on two disposable links. No selected applications are launched or rerouted.";
+        let explanation = "Two test processes send UDP to the same destination. One switches links while the other stays on link B.";
         let mut card = div()
             .bg(rgb(PANEL))
             .border_1()
@@ -348,14 +348,17 @@ impl Device {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_lg().child("Linux routing checks"))
+                    .child(div().text_lg().child("Isolated routing checks"))
                     .child(
                         control("run-lab", label, false)
                             .text_color(rgb(color))
                             .on_click(cx.listener(|s, _, _, cx| s.plans.update(cx, Plans::run))),
                     ),
             )
-            .child(div().text_color(rgb(MUTED)).mt_2().child(explanation));
+            .child(div().text_color(rgb(MUTED)).mt_2().child(explanation))
+            .child(div().mt_2().text_sm().text_color(rgb(0xfbbf24)).child(
+                "Lab results apply only to test sockets. Your apps and drafts are untouched.",
+            ));
         if let Check::Finished { lines, .. } = &plans.check {
             for line in lines {
                 let (text, color) = match line.strip_prefix("PASS  ") {
@@ -377,7 +380,7 @@ impl Device {
                     .text_color(rgb(MUTED))
                     .mt_1()
                     .mb_3()
-                    .child("Session only. These previews do not change your routes."),
+                    .child("Preview only · Drafts last until you close this window."),
             );
         body = body.child(
             control("choose-app", "Choose an application  ›", true)

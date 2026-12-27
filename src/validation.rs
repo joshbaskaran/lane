@@ -1,5 +1,6 @@
 //! Runs only in the single-threaded CLI process, before starting GPUI or IPC.
 //! No host interface names, targets or commands are accepted.
+mod clients;
 use crate::routing::{Decision, Policy};
 use nix::{
     sched::{CloneFlags, unshare},
@@ -219,6 +220,11 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
     let lab = Lab::enter()?;
     lab.setup()?;
     writeln!(out, "PASS  Disposable namespace · two dummy links")?;
+    clients::run()?;
+    writeln!(
+        out,
+        "PASS  Two UDP processes · IPv4 + IPv6 · A → B → A while peer stayed on B"
+    )?;
     for family in ["-4", "-6"] {
         check_clients(family, [true, true])?;
         // Move just one client, then roll back without disturbing its peers.
