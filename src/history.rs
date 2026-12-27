@@ -7,11 +7,12 @@ use crate::storage::{
     today,
 };
 use rusqlite::{Connection, params};
+use std::{cell::RefCell, rc::Rc};
 use std::{collections::BTreeMap, fs::File, sync::mpsc, thread};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Key {
     pub link: String,
     pub kind: String,
@@ -50,8 +51,17 @@ enum Change {
 impl Ledger {
     fn used(&self, link: &str, day: i64) -> u64 {
         self.days
-            .iter()
-            .filter(|((d, k), _)| *d == day && k.app.is_empty() && k.link == link)
+            .range(
+                (
+                    day,
+                    Key {
+                        link: link.into(),
+                        ..Default::default()
+                    },
+                )..,
+            )
+            .take_while(|((d, k), _)| *d == day && k.link == link)
+            .filter(|((_, k), _)| k.app.is_empty())
             .fold(0u64, |sum, (_, b)| {
                 sum.saturating_add(b[0]).saturating_add(b[1])
             })
@@ -119,7 +129,13 @@ impl Ledger {
 
     fn sample(&mut self, day: i64, readings: Vec<Reading>) -> Option<Change> {
         let before = self.days.len();
-        self.days.retain(|(d, _), _| *d > day - self.keep);
+        while self
+            .days
+            .first_key_value()
+            .is_some_and(|((d, _), _)| *d <= day - self.keep)
+        {
+            self.days.pop_first();
+        }
         let mut changed = Rows::new();
         let old = std::mem::take(&mut self.previous);
         if self.enabled {
@@ -218,7 +234,15 @@ fn save(db: &mut Connection, change: Change) -> Result<()> {
     Ok(())
 }
 
+type Totals = BTreeMap<Key, [u64; 2]>;
+#[derive(Default)]
+struct Summary {
+    day: i64,
+    period: i64,
+    totals: Rc<Totals>,
+}
 pub struct History {
+    summary: RefCell<Option<Summary>>,
     ledger: Ledger,
     pub error: Option<String>,
     sender: Option<mpsc::Sender<Change>>,
@@ -246,6 +270,7 @@ impl History {
     pub fn open() -> Self {
         let (fail, failures) = mpsc::channel();
         let mut history = Self {
+            summary: RefCell::default(),
             ledger: Ledger::default(),
             error: None,
             sender: None,
@@ -303,6 +328,7 @@ impl History {
         self.ledger.keep
     }
     pub fn reset(&mut self) {
+        self.summary.take();
         self.ledger.previous.clear();
         self.ledger.tcp = external::Sampler::default();
     }
@@ -313,6 +339,7 @@ impl History {
         if self.error.is_none()
             && let Some(change) = self.ledger.sample(today(), readings)
         {
+            self.summary.take();
             self.send(change);
         }
     }
@@ -354,17 +381,35 @@ impl History {
             .map(|(name, _)| name.as_str())
             .collect()
     }
-    pub fn totals(&self, period: i64) -> BTreeMap<&Key, [u64; 2]> {
+    pub fn totals(&self, period: i64) -> Rc<Totals> {
         let day = today();
-        let mut totals = BTreeMap::new();
-        for ((d, key), bytes) in &self.ledger.days {
-            if *d <= day && *d > day - period {
-                let t = totals.entry(key).or_insert([0u64; 2]);
+        if let Some(summary) = self.summary.borrow().as_ref()
+            && summary.day == day
+            && summary.period == period
+        {
+            return summary.totals.clone();
+        }
+        let first = day + 1 - period;
+        let mut totals = Totals::new();
+        for ((_, key), bytes) in self
+            .ledger
+            .days
+            .range((first, Key::default())..(day + 1, Key::default()))
+        {
+            if let Some(t) = totals.get_mut(key) {
                 for i in 0..2 {
                     t[i] = t[i].saturating_add(bytes[i]);
                 }
+            } else {
+                totals.insert(key.clone(), *bytes);
             }
         }
+        let totals = Rc::new(totals);
+        self.summary.replace(Some(Summary {
+            day,
+            period,
+            totals: totals.clone(),
+        }));
         totals
     }
 }
@@ -424,6 +469,84 @@ mod tests {
             bytes: [rx, tx],
         }]
     }
+    fn fixture(days: i64, apps: usize) -> History {
+        let mut ledger = Ledger {
+            keep: 90,
+            ..Default::default()
+        };
+        let now = today();
+        for day in now + 1 - days..=now {
+            for id in 0..apps {
+                let key = Key {
+                    link: format!("net{}", id % 8),
+                    kind: "TCP".into(),
+                    app: format!("app{id}"),
+                };
+                ledger.days.insert((day, key), [1024, 512]);
+            }
+            for id in 0..8 {
+                let link = format!("net{id}");
+                ledger.limits.insert(link.clone(), 1);
+                ledger.days.insert(
+                    (
+                        day,
+                        Key {
+                            link,
+                            kind: "Ethernet".into(),
+                            app: String::new(),
+                        },
+                    ),
+                    [800000, 200000],
+                );
+            }
+        }
+        History {
+            summary: RefCell::default(),
+            ledger,
+            error: None,
+            sender: None,
+            failures: mpsc::channel().1,
+            worker: None,
+        }
+    }
+
+    #[test]
+    fn summary_follows_period_samples_and_deletion() {
+        let mut h = fixture(90, 2);
+        let key = read(1, 0, 0).remove(0).key;
+        let a = h.totals(1);
+        assert!(Rc::ptr_eq(&a, &h.totals(1)));
+        assert_eq!(h.warnings().len(), 8);
+        assert_eq!(h.totals(7).values().filter(|v| v[0] == 7168).count(), 2);
+        h.settings(true, 7);
+        assert_eq!(h.totals(90).values().filter(|v| v[0] == 7168).count(), 2);
+        h.sample(read(1, 10, 20));
+        let before = h.totals(1);
+        h.sample(read(1, 21, 24));
+        assert!(!before.contains_key(&key));
+        assert_eq!(h.totals(1)[&key], [11, 4]);
+        h.clear();
+        assert!(h.totals(1).is_empty());
+        assert!(h.warnings().is_empty());
+    }
+
+    #[test]
+    #[ignore = "manual workload measurement"]
+    fn history_workload() {
+        let history = fixture(90, 500);
+        for period in [1, 90] {
+            let start = std::time::Instant::now();
+            for _ in 0..20 {
+                std::hint::black_box(history.warnings());
+                std::hint::black_box(history.totals(period));
+            }
+            println!(
+                "{period} days, 20 summaries with alerts: {:?}",
+                start.elapsed()
+            );
+        }
+    }
+
     #[test]
     fn only_consecutive_samples_of_the_same_device_count() {
         let mut l = Ledger {

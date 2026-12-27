@@ -133,3 +133,9 @@ Physical, tunnel and guest counters measure different layers. Device totals incl
 Outside application accounting defaults off independently of recording and background mode. One pending scan per collector uses numeric, established TCP statistics from iproute2. Socket diagnostics contain addresses transiently. Lane discards endpoints and matches one reported owner against the current UID, executable inode and procfs descriptor link. It differences bytes_received and bytes_sent for stable socket cookies, inodes, PIDs and executable identities before grouping by executable basename. Only aggregate bytes and basenames enter history. A kernel send counter can include retransmissions. Processes sharing a basename are grouped. Socket handoffs between samples or invisible owners can make attribution incomplete. These observations must never authorize routing changes.
 
 An asynchronous scan is consumed on the following tick. Incomplete scans are discarded on pause, clear and ownership change. Daily attribution uses the consumption day. A launch forwarder is excluded by its known executable names. External TCP rows have no inferred interface and do not count toward alerts.
+
+## Usage rendering
+
+The ordered history index supports date and interface ranges. The live view caches one aggregate for the selected UTC period, dropping it when counters, retention or baselines change and checking the date at every lookup. Each group initially renders its top ten rows, with more available in batches of twenty. Bar lengths compare combined traffic within a group. Blue indicates received bytes and violet indicates sent bytes.
+
+Run `cargo test --locked history_workload -- --ignored --nocapture` to time twenty repeated summaries and eight alerts on a synthetic 90-day history of 500 apps. This includes the initial aggregation and subsequent cache hits. It excludes database and rendering time. The manual test deliberately avoids machine-dependent timing thresholds.
