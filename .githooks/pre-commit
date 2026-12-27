@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+git diff --cached --check
+if ! git diff --cached --quiet -- '*.rs'; then
+    cargo fmt --all --check
+fi

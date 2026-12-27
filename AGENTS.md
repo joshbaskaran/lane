@@ -28,3 +28,12 @@ cargo clippy --all-targets -- -D warnings
 For changes to command-line behavior, also run `cargo run -- <args>` with representative arguments and check the output and exit status.
 
 Review the final diff. Summarize what changed, which checks ran, and any failures or gaps in verification.
+
+## Lane delivery
+
+- Read docs/roadmap.md before work and update progress as milestones land.
+- Activate hooks with `git config --local core.hooksPath .githooks`. Never bypass checks.
+- Commit verified, coherent changes incrementally with their tests. Review staged diffs and stage only your work. Use imperative Conventional Commits such as `feat(ui): add network selector` within 72 characters. Explain consequential decisions in the body. Avoid WIP and vague subjects.
+- Run formatting, tests and Clippy across the workspace before Rust commits. Never push or rewrite history without authorization.
+- Use clearly labeled simulation by default during development. Isolate routing tests in disposable namespaces. Never disconnect host interfaces in tests. Require explicit authorization for host network, firewall or privileged service changes. Document recovery before enforcement.
+- Leave licensing undecided.
