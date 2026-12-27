@@ -1,0 +1,13 @@
+# Delivery plan
+
+- M0 — Workspace, build and project agreements. Networking feasibility remains open.
+- M1 — Desktop shell and navigation. Follow up with icons and accessibility.
+- M2–M5 — Interactive simulation, assignment, networks, usage, rules and preferences. Verify failure behavior and usability before connecting real controls.
+- M6 — Linux discovery and application identity.
+- M7 — Authorized service and IPC.
+- M8 — Isolated routing validation and recovery.
+- M9 — Real counters and persistent history.
+- M10 — Setup, tray and CLI.
+- M11 — Security review, performance, CI and release preparation.
+
+Release requires verified leak prevention and a licensing decision.
