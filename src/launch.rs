@@ -1,6 +1,7 @@
 //! Rootless launch. The discovery daemon never receives a command or argv.
 pub(crate) mod child;
 pub(crate) mod policy;
+mod watch;
 use crate::{
     discovery::networks::{Interface, discover},
     routing::{Decision, Policy},
@@ -144,6 +145,42 @@ pub(crate) fn prepare(args: &[OsString]) -> io::Result<Prepared> {
     let links = discover()?;
     let link = select(links.iter(), primary, policy)?;
     let interface = name(OsStr::new(&link.name))?;
+    let selection = policy::Selection::capture(&links, primary, policy, link);
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .arg("__lane_watch")
+        .arg(serde_json::to_string(&selection).map_err(io::Error::other)?)
+        .arg(program)
+        .args(tail);
+    command.env_clear().env("PATH", "/usr/bin:/bin");
+    for key in [
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "TERM",
+        "XDG_RUNTIME_DIR",
+        "WAYLAND_DISPLAY",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let index = link.index.ok_or_else(|| fail("Missing interface index"))?;
+    if nix::net::if_::if_nametoindex(interface) != Ok(index) {
+        return Err(fail("Interface changed during launch. Try again."));
+    }
+    Ok(Prepared {
+        command,
+        interface: interface.to_owned(),
+        index,
+    })
+}
+
+fn dns_servers(link: &Interface) -> io::Result<Vec<IpAddr>> {
+    let interface = name(OsStr::new(&link.name))?;
     for setting in ["dnsovertls", "dnssec"] {
         if !resolver_setting(setting, interface)?
             .trim()
@@ -164,6 +201,11 @@ pub(crate) fn prepare(args: &[OsString]) -> io::Result<Prepared> {
             "No usable link-specific DNS for {interface}. Refusing host DNS fallback."
         )));
     }
+    Ok(servers)
+}
+
+fn helper(link: &Interface) -> Command {
+    let interface = &link.name;
     let mut pasta = Command::new("/usr/bin/pasta");
     pasta.args([
         "-q",
@@ -189,6 +231,11 @@ pub(crate) fn prepare(args: &[OsString]) -> io::Result<Prepared> {
     ]);
     let v4 = family(link, false);
     let v6 = family(link, true);
+    if link.kind == "Tunnel" && v4 {
+        // Point-to-point VPNs may keep the default in a separate policy table.
+        // Supply a guest-only next hop. Host sockets remain bound to the tunnel.
+        pasta.args(["--gateway", "192.0.2.1"]);
+    }
     if v4 {
         pasta.args(["--outbound-if4", interface]);
     } else {
@@ -199,64 +246,24 @@ pub(crate) fn prepare(args: &[OsString]) -> io::Result<Prepared> {
     } else {
         pasta.arg("-4");
     }
-    pasta.env_clear().env("PATH", "/usr/bin:/bin");
-    for key in [
-        "HOME",
-        "USER",
-        "LOGNAME",
-        "LANG",
-        "TERM",
-        "XDG_RUNTIME_DIR",
-        "WAYLAND_DISPLAY",
-        "XDG_CURRENT_DESKTOP",
-        "XDG_SESSION_TYPE",
-    ] {
-        if let Some(value) = std::env::var_os(key) {
-            pasta.env(key, value);
-        }
-    }
-    let list = servers
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
-    let parent = network_id()?;
+    pasta.env_clear();
     pasta
-        .arg("--")
-        // Use a system guest entry point for distro SELinux transitions.
-        .args(["/usr/bin/env", "--"])
-        .arg(std::env::current_exe()?)
-        .arg("__lane_child")
-        .arg(parent.to_string())
-        .arg(list)
-        .arg(program)
-        .args(tail);
-    let index = link.index.ok_or_else(|| fail("Missing interface index"))?;
-    if nix::net::if_::if_nametoindex(interface) != Ok(index) {
-        return Err(fail("Interface changed during launch. Try again."));
-    }
-    Ok(Prepared {
-        command: pasta,
-        interface: interface.to_owned(),
-        index,
-    })
 }
 
-pub fn execute(inside: bool, args: &[OsString]) -> ExitCode {
-    let result = if inside {
+pub fn execute(mode: &OsStr, args: &[OsString]) -> ExitCode {
+    let result = if mode == "__lane_child" {
         child::execute(args)
+    } else if mode == "__lane_watch" {
+        watch::run(args)
     } else {
-        prepare(args).and_then(|mut launch| {
-            eprintln!("Lane: requesting {} for this launch only", launch.interface);
-            Err(launch.command.exec())
-        })
+        prepare(args).and_then(|mut launch| Err(launch.command.exec()))
     };
     match result {
         Err(error) => {
             eprintln!("Lane: launch stopped: {error}");
             ExitCode::FAILURE
         }
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
     }
 }
 

@@ -69,7 +69,7 @@ fn config(cmd: &mut Command, path: &str, contents: &str) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn execute(args: &[OsString]) -> io::Result<()> {
+pub(super) fn execute(args: &[OsString]) -> io::Result<ExitCode> {
     let [parent, dns, program, tail @ ..] = args else {
         return Err(fail("Invalid internal launch"));
     };
@@ -158,7 +158,10 @@ pub(super) fn execute(args: &[OsString]) -> io::Result<()> {
         .map_err(|e| fail(format!("NSS mount: {e}")))?;
     bwrap.arg("--").arg(program).args(tail);
     // Both anonymous files stay open only until bubblewrap copies them.
-    Err(bwrap.exec())
+    // Keep this namespace owner alive while the app runs in a nested
+    // user namespace. A replacement tap must join the original owner.
+    let status = bwrap.status()?;
+    Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 **M8.5 is experimental.** The user authorized real workstation tests and chose rootless pasta first. The privileged service is deferred. See [rootless launch](../README.md#launch-on-a-real-network-experimental) and [recovery](host-recovery.md). No host routes or firewall rules were changed. Use the lab for link-loss testing. Never disconnect host interfaces.
 
-The workstation had one active Wi-Fi uplink and no IPv6 default. Verified an HTTPS request and interface-bound TLS socket, strict refusal on down Ethernet, explicit backup, startup default selection and a disposable Wayland calculator. The launcher chooses once. Real simultaneous uplinks, VPN loss, IPv6 egress, automatic migration, arbitrary desktop attachment and production leak guarantees remain open.
+The workstation had one active Wi-Fi uplink and no IPv6 default. Verified an HTTPS request and interface-bound TLS socket, strict refusal on down Ethernet, explicit backup, startup default selection and a disposable Wayland calculator. Concurrent Ethernet, Wi-Fi and Mullvad launches started successfully. With Mullvad active only the tunnel completed HTTPS. Both physical links timed out resolving DNS. The disposable workstation test covers live failover, failback and strict WireGuard removal. Real tunnel loss, IPv6 egress, socket migration, arbitrary desktop attachment and production leak guarantees remain open.
 
 ## Working agreements
 

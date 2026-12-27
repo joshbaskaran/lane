@@ -1,0 +1,184 @@
+//! One persistent guest. Replace only the forwarding process, always
+//! removing the old tap before giving a new uplink access to the guest.
+use super::{
+    policy::{Pin, Selection},
+    *,
+};
+use std::{
+    fs,
+    process::{Child, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const POLL: Duration = Duration::from_millis(400);
+
+struct Worker(Child);
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn spawn(cmd: &mut Command) -> io::Result<Worker> {
+    let parent = std::process::id();
+    // SAFETY: only async-signal-safe Linux system calls between fork and
+    // exec. Close the race with supervisor death before prctl.
+    unsafe {
+        cmd.pre_exec(move || {
+            if nix::libc::prctl(nix::libc::PR_SET_PDEATHSIG, nix::libc::SIGKILL) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if nix::libc::getppid() as u32 != parent {
+                return Err(io::Error::from_raw_os_error(nix::libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+    cmd.spawn().map(Worker)
+}
+
+fn tap_ready(pid: u32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/net/dev")).is_ok_and(|text| {
+        text.lines()
+            .any(|line| line.trim_start().starts_with("lane0:"))
+    })
+}
+
+struct Forward {
+    worker: Worker,
+    pin: Pin,
+    addresses: Vec<IpAddr>,
+}
+
+fn attach(guest: &Worker, link: &Interface, alias: IpAddr, server: IpAddr) -> io::Result<Forward> {
+    let pin = Pin::capture(link).ok_or_else(|| fail("Missing link identity"))?;
+    if nix::net::if_::if_nametoindex(link.name.as_str()) != Ok(pin.index) {
+        return Err(fail("Network identity changed"));
+    }
+    let pid = guest.0.id();
+    let mut cmd = helper(link);
+    cmd.args([
+        "--no-netns-quit",
+        "--dns-forward",
+        &alias.to_string(),
+        "--dns-host",
+        &server.to_string(),
+    ])
+    .arg(pid.to_string())
+    .stdin(Stdio::null())
+    .stdout(Stdio::null());
+    let mut worker = spawn(&mut cmd)?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !tap_ready(pid) {
+        if let Some(status) = worker.0.try_wait()? {
+            return Err(fail(format!("pasta stopped ({status})")));
+        }
+        if Instant::now() >= deadline {
+            return Err(fail("Private interface did not appear"));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    if nix::net::if_::if_nametoindex(link.name.as_str()) != Ok(pin.index) {
+        return Err(fail("Network changed during attachment"));
+    }
+    Ok(Forward {
+        worker,
+        pin,
+        addresses: link.addresses.clone(),
+    })
+}
+
+fn start_guest(program: &OsStr, tail: &[OsString], alias: IpAddr) -> io::Result<Worker> {
+    let parent = network_id()?;
+    let mut cmd = Command::new("/usr/bin/unshare");
+    cmd.args(["--map-root-user", "--net", "--"])
+        .arg(std::env::current_exe()?)
+        .arg("__lane_child")
+        .arg(parent.to_string())
+        .arg(alias.to_string())
+        .arg(program)
+        .args(tail);
+    let mut guest = spawn(&mut cmd)?;
+    let path = format!("/proc/{}/ns/net", guest.0.id());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if fs::metadata(&path).is_ok_and(|m| m.ino() != parent) {
+            return Ok(guest);
+        }
+        if guest.0.try_wait()?.is_some() || Instant::now() >= deadline {
+            return Err(fail("Could not create guest namespace"));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
+    let [raw, program, tail @ ..] = args else {
+        return Err(fail("Missing launch selection"));
+    };
+    if Uid::current().is_root()
+        || Uid::current() != Uid::effective()
+        || Gid::current() != Gid::effective()
+    {
+        return Err(fail("Run as a normal user"));
+    }
+    let policy: Selection =
+        serde_json::from_str(raw.to_str().unwrap_or("")).map_err(io::Error::other)?;
+    let links = discover()?;
+    let link = policy
+        .choose(&links)
+        .ok_or_else(|| fail("Network unavailable before launch"))?;
+    let server = dns_servers(link)?[0];
+    // Keep the guest resolver file immutable. Every new forwarder maps the
+    // same documentation address to the new link's own resolver.
+    let alias = if server.is_ipv4() {
+        "192.0.2.53"
+    } else {
+        "2001:db8::53"
+    }
+    .parse::<IpAddr>()
+    .map_err(io::Error::other)?;
+    let mut guest = start_guest(program, tail, alias)?;
+    let mut current = Some(attach(&guest, link, alias, server)?);
+    eprintln!("Lane: connected via {}", link.name);
+    loop {
+        thread::sleep(POLL);
+        if let Some(status) = guest.0.try_wait()? {
+            return Ok(ExitCode::from(status.code().unwrap_or(1) as u8));
+        }
+        let links = discover().unwrap_or_default();
+        let next = policy.choose(&links);
+        if let (Some(active), Some(link)) = (&mut current, next)
+            && active.pin.matches(link)
+            && active.addresses == link.addresses
+            && active.worker.0.try_wait()?.is_none()
+        {
+            continue;
+        }
+        if current.take().is_some() {
+            eprintln!("Lane: blocked · uplink lost or changed");
+        }
+        let Some(link) = next else {
+            continue;
+        };
+        let result = dns_servers(link).and_then(|servers| {
+            let server = servers
+                .into_iter()
+                .find(|s| s.is_ipv4() == alias.is_ipv4())
+                .ok_or_else(|| fail("No compatible DNS server"))?;
+            attach(&guest, link, alias, server)
+        });
+        match result {
+            Ok(active) => {
+                current = Some(active);
+                eprintln!("Lane: connected via {}", link.name);
+            }
+            Err(e) => {
+                eprintln!("Lane: blocked · {e}");
+                thread::sleep(Duration::from_secs(2));
+            }
+        }
+    }
+}

@@ -16,7 +16,9 @@ lane launch enp6s0 --backup wlp5s0 -- /usr/bin/curl -I https://example.com/
 lane launch enp6s0 --fallback -- /usr/bin/curl -I https://example.com/
 ```
 
-Lane selects one network at startup. By default an unavailable primary stops the launch. An explicit backup permits one other interface. Fallback permits a single identifiable system default. A missing DNS configuration or helper stops setup. If the link changes later, close and relaunch the app. Existing instances and sockets stay where they are.
+Strict requires the selected network and blocks when it disappears. Use Strict for a VPN. A named backup authorizes automatic switching in both directions, including outside a VPN if you choose a physical backup. System fallback only authorizes a unique default selected when starting on fallback. Lane pins interface names and indices at launch. A replacement requires a new launch.
+
+The app stays open during outages. Existing connections may need to reconnect. Lane watches link flags, addresses and helper exits. It cannot detect an unresponsive VPN peer or guarantee leak prevention. Recovery requires a compatible per-link DNS server. Run `python3 -IS tests/workstation.py` after `cargo build --locked` to exercise simultaneous launches, failover and VPN deletion on disposable links.
 
 Requires unprivileged user namespaces, TUN, pasta with outbound interface support, nft, Bubblewrap, systemd-resolved with per-link DNS and a recent Linux kernel. Only ordinary TCP and UDP are supported. The private filter blocks common private network ranges and limits conventional DNS to the selected servers. It does not recognize encrypted DNS in general HTTPS traffic. Lane declines links requiring DNSSEC or DNS over TLS. This is experimental routing for trusted programs, not a security sandbox or a verified VPN kill switch.
 
