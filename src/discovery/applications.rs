@@ -6,9 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Identity {
-    Executable(PathBuf),
+    Executable(#[serde(with = "path_bytes")] PathBuf),
     Flatpak(String),
     Desktop(String),
 }
@@ -22,6 +22,7 @@ impl Identity {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Application {
     pub name: String,
     pub identity: Identity,
@@ -246,6 +247,22 @@ fn flatpak_scope(cgroup: &str) -> Option<String> {
     })
 }
 
+// Linux executable filenames need not be UTF-8. Preserve their exact identity on the wire.
+mod path_bytes {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::{
+        ffi::OsString,
+        os::unix::ffi::{OsStrExt, OsStringExt},
+        path::{Path, PathBuf},
+    };
+
+    pub fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+        path.as_os_str().as_bytes().serialize(serializer)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
+        Ok(OsString::from_vec(Vec::<u8>::deserialize(deserializer)?).into())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

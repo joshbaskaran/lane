@@ -1,7 +1,9 @@
+mod cli;
 mod demo;
 mod discovery;
 mod filter;
 mod graph;
+mod ipc;
 mod storage;
 mod ui;
 use gpui::{prelude::*, *};
@@ -10,15 +12,18 @@ use std::{process::ExitCode, time::Duration};
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let live = args == ["--live"];
+    if let [arg] = args.as_slice()
+        && let Some(command @ ("daemon" | "status" | "networks" | "applications")) = arg.to_str()
+    {
+        return cli::run(command);
+    }
+    if args == ["--help"] {
+        println!("{}", cli::HELP);
+        return ExitCode::SUCCESS;
+    }
     if !args.is_empty() && args != ["--demo"] && !live {
-        eprintln!(
-            "Usage: lane [--demo | --live]\n  --live   Inspect local networks and applications (read-only)\n  --demo   Simulate routing and usage (default)"
-        );
-        return if args == ["--help"] {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::from(2)
-        };
+        eprintln!("{}", cli::HELP);
+        return ExitCode::from(2);
     }
     let store = (!live).then(storage::Store::open);
     gpui_platform::application().run(move |cx| {

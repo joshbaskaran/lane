@@ -1,11 +1,11 @@
 use nix::{ifaddrs::getifaddrs, net::if_::InterfaceFlags as Flags};
 use std::{collections::BTreeMap, fs, io, net::IpAddr, path::Path};
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Interface {
     pub name: String,
     pub index: Option<u32>,
-    pub kind: &'static str,
+    pub kind: String,
     pub internal: bool,
     pub up: bool,
     pub running: bool,
@@ -62,7 +62,7 @@ fn inspect(name: &str, flags: Flags) -> Interface {
     Interface {
         name: name.to_string(),
         index: number(&path, "ifindex"),
-        kind,
+        kind: kind.into(),
         internal: loopback
             || name.starts_with("veth")
             || (bridge

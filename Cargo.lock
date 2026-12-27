@@ -3099,6 +3099,7 @@ dependencies = [
 name = "lane"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "gpui",
  "gpui-component",
  "gpui_platform",

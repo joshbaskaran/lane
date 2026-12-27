@@ -1,13 +1,11 @@
 use super::*;
 use crate::discovery::{
-    applications::{Application, Catalog, Identity},
-    networks::{self, Interface},
+    applications::{Application, Identity},
+    networks::Interface,
 };
+use crate::ipc::feed::{self, Source, Update};
 use gpui_component::input::{Input, InputEvent};
-use std::{
-    io,
-    time::{Duration, Instant},
-};
+use std::time::Duration;
 
 struct Link {
     info: Interface,
@@ -51,7 +49,12 @@ pub struct Device {
     installed: bool,
     internal: bool,
     expanded: Option<Identity>,
-    sampled: Option<Instant>,
+    sampled: Option<Duration>,
+    source: Option<Source>,
+    show_connection: bool,
+    updates: u64,
+    feed_error: Option<String>,
+    _feed: Task<()>,
     link_error: Option<String>,
     app_error: Option<String>,
     limit: usize,
@@ -70,40 +73,29 @@ impl Device {
             }
         })
         .detach();
-        cx.spawn(async move |weak, cx| {
-            let mut catalog = None;
-            let mut round = 0;
-            loop {
-                if weak.upgrade().is_none() {
-                    break;
+        let task = cx.spawn(async move |weak, cx| {
+            let error = match feed::start() {
+                Ok(receiver) => {
+                    while let Ok(update) = receiver.recv().await {
+                        if weak
+                            .update(cx, |view, cx| {
+                                view.apply(update);
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    "Discovery stopped. Reopen this view to retry.".to_owned()
                 }
-                let (time, links, apps, cache) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let links = networks::discover();
-                        let time = Instant::now();
-                        let cache = catalog.unwrap_or_else(Catalog::load);
-                        let apps = cache.running();
-                        (time, links, apps, cache)
-                    })
-                    .await;
-                round = (round + 1) % 10;
-                catalog = (round != 0).then_some(cache);
-                if weak
-                    .update(cx, |s, cx| {
-                        s.update_links(time, links);
-                        s.app_error = apps.as_ref().err().map(ToString::to_string);
-                        s.apps = apps.unwrap_or_default();
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-                cx.background_executor().timer(Duration::from_secs(3)).await;
-            }
-        })
-        .detach();
+                Err(e) => format!("Cannot start discovery. {e}"),
+            };
+            let _ = weak.update(cx, |view, cx| {
+                view.feed_error = Some(error);
+                cx.notify()
+            });
+        });
         Self {
             links: vec![],
             apps: vec![],
@@ -113,14 +105,34 @@ impl Device {
             internal: false,
             expanded: None,
             sampled: None,
+            source: None,
+            show_connection: false,
+            updates: 0,
+            feed_error: None,
+            _feed: task,
             link_error: None,
             app_error: None,
             limit: 40,
         }
     }
 
-    fn update_links(&mut self, time: Instant, result: io::Result<Vec<Interface>>) {
-        self.link_error = result.as_ref().err().map(ToString::to_string);
+    fn apply(&mut self, update: Update) {
+        let snapshot = update.snapshot;
+        // Local and service sample times use different monotonic origins.
+        if self.source.as_ref().map(std::mem::discriminant)
+            != Some(std::mem::discriminant(&update.source))
+        {
+            self.updates = 0;
+            self.links.clear();
+            self.sampled = None;
+        }
+        self.updates += 1;
+        self.source = Some(update.source);
+        self.app_error = snapshot.apps.as_ref().err().cloned();
+        self.apps = snapshot.apps.unwrap_or_default();
+        let result = snapshot.links;
+        let time = snapshot.elapsed;
+        self.link_error = result.as_ref().err().cloned();
         self.links = result
             .unwrap_or_default()
             .into_iter()
@@ -133,7 +145,7 @@ impl Device {
                     rates(
                         old.info.counters?,
                         info.counters?,
-                        time.duration_since(self.sampled?),
+                        time.checked_sub(self.sampled?)?,
                     )
                 });
                 let mut history = [Traffic::default(); crate::demo::WINDOW];
@@ -445,6 +457,28 @@ impl Render for Device {
                     "{links} visible links   ·   {count} running groups"
                 )));
         }
+        let (badge, detail, help) = match &self.source {
+            _ if self.feed_error.is_some() => (
+                "●  Updates stopped",
+                "Discovery unavailable".to_owned(),
+                "Reopen This device to retry.",
+            ),
+            Some(Source::Service { release, version }) => (
+                "●  Service online",
+                format!("Lane {release}   ·   Protocol {version}"),
+                "Your user service shares live updates with this window. If it stops, Lane switches to direct discovery.",
+            ),
+            Some(Source::Direct { reason }) => (
+                "●  Direct discovery",
+                reason.clone(),
+                "Lane is reading this device directly and retries automatically. Run lane daemon as your desktop user to share discovery.",
+            ),
+            None => (
+                "Connecting…",
+                "Looking for the Lane service".to_string(),
+                "Direct discovery is available when the service is offline.",
+            ),
+        };
         div()
             .size_full()
             .flex()
@@ -465,15 +499,54 @@ impl Render for Device {
                             .child("This device"),
                     )
                     .child(
-                        div()
-                            .text_color(rgb(ACCENT))
-                            .text_xs()
-                            .child("●  Live  ·  Read only"),
+                        control(
+                            "connection",
+                            if self.show_connection {
+                                format!("{badge}  ▴")
+                            } else {
+                                format!("{badge}  ▾")
+                            },
+                            self.feed_error.is_none()
+                                && matches!(self.source, Some(Source::Service { .. })),
+                        )
+                        .text_xs()
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.show_connection = !s.show_connection;
+                            cx.notify()
+                        })),
                     ),
             )
-            .child(div().mt_1().text_color(rgb(MUTED)).child(
-                "Local Linux data refreshes every few seconds. Routing controls are disabled.",
-            ))
+            .child(
+                div()
+                    .mt_1()
+                    .text_color(rgb(MUTED))
+                    .child("Read only   ·   Automatic updates   ·   No routing changes"),
+            )
+            .when(self.show_connection, |d| {
+                d.child(
+                    div()
+                        .mt_3()
+                        .p_3()
+                        .rounded_lg()
+                        .bg(rgb(PANEL))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .justify_between()
+                                .items_center()
+                                .child(div().font_weight(FontWeight::MEDIUM).child(detail))
+                                .child(
+                                    div().text_color(rgb(ACCENT)).text_xs().child(format!(
+                                        "{} updates   ·   Local only",
+                                        self.updates
+                                    )),
+                                ),
+                        )
+                        .child(div().text_xs().mt_1().text_color(rgb(MUTED)).child(help)),
+                )
+            })
             .child(tabs)
             .child(
                 div()
@@ -481,7 +554,9 @@ impl Render for Device {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(if self.sampled.is_none() {
+                    .child(if let Some(error) = &self.feed_error {
+                        div().text_color(rgb(0xf87171)).child(error.clone())
+                    } else if self.sampled.is_none() {
                         div().child("Reading local interfaces and applications…")
                     } else if self.tab == 0 {
                         self.networks(cx)
