@@ -1,4 +1,5 @@
 mod plans;
+mod usage;
 use super::*;
 use crate::discovery::{
     applications::{Application, Identity},
@@ -49,6 +50,7 @@ pub struct Device {
     apps: Vec<Application>,
     search: Entity<InputState>,
     tab: usize,
+    usage: usage::Usage,
     installed: bool,
     internal: bool,
     expanded: Option<Identity>,
@@ -115,6 +117,7 @@ impl Device {
             apps: vec![],
             search,
             tab: 0,
+            usage: usage::Usage::new(),
             installed: false,
             internal: false,
             expanded: None,
@@ -136,6 +139,7 @@ impl Device {
         if self.source.as_ref().map(std::mem::discriminant)
             != Some(std::mem::discriminant(&update.source))
         {
+            self.usage.history.reset();
             self.updates = 0;
             self.links.clear();
             self.sampled = None;
@@ -181,7 +185,11 @@ impl Device {
                 }
             })
             .collect();
+        if self.sampled.is_some_and(|last| time <= last) {
+            self.usage.history.reset();
+        }
         self.sampled = Some(time);
+        self.record_usage();
     }
 
     fn networks(&self, cx: &mut Context<Self>) -> Div {
@@ -495,7 +503,7 @@ impl Render for Device {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut tabs = div().flex().flex_wrap().items_center().gap_2().my_4();
         let active = self.plans.read(cx).active_count();
-        for (i, label) in ["Networks", "Applications", "Routing lab"]
+        for (i, label) in ["Networks", "Applications", "Routing lab", "Usage"]
             .into_iter()
             .enumerate()
         {
@@ -511,7 +519,7 @@ impl Render for Device {
                 }),
             ));
         }
-        if self.sampled.is_some() && self.tab != 2 {
+        if self.sampled.is_some() && self.tab < 2 {
             let count = self.apps.iter().filter(|app| !app.pids.is_empty()).count();
             let links = self
                 .links
@@ -621,7 +629,9 @@ impl Render for Device {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(if self.tab == 2 {
+                    .child(if self.tab == 3 {
+                        self.usage_panel(cx)
+                    } else if self.tab == 2 {
                         self.lab(cx)
                     } else if let Some(error) = &self.feed_error {
                         div().text_color(rgb(0xf87171)).child(error.clone())

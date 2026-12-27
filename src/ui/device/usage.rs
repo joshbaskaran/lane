@@ -1,0 +1,196 @@
+use super::*;
+use crate::{
+    graph::{DOWN, UP, amount},
+    history::{History, Key, Reading},
+};
+
+pub(super) struct Usage {
+    pub history: History,
+    period: i64,
+    confirm: bool,
+}
+impl Usage {
+    pub fn new() -> Self {
+        Self {
+            history: History::open(),
+            period: 1,
+            confirm: false,
+        }
+    }
+}
+
+fn size(n: u64) -> String {
+    if n < 1000 {
+        format!("{n} B")
+    } else {
+        amount(n / 1000, false)
+    }
+}
+
+impl Device {
+    pub(super) fn record_usage(&mut self) {
+        let history = &mut self.usage.history;
+        let mut readings = vec![];
+        if history.enabled() {
+            for link in &self.links {
+                let info = &link.info;
+                if !info.internal
+                    && let (Some(index), Some(bytes)) = (info.index, info.counters)
+                {
+                    readings.push(Reading {
+                        key: Key {
+                            link: info.name.clone(),
+                            kind: info.kind.clone(),
+                            app: String::new(),
+                        },
+                        generation: index.into(),
+                        bytes,
+                    });
+                }
+            }
+        }
+        history.sample(readings);
+    }
+
+    pub(super) fn usage_panel(&self, cx: &mut Context<Self>) -> Div {
+        let history = &self.usage.history;
+        let mut body = div().flex().flex_col().gap_3();
+        if let Some(e) = &history.error {
+            return body.child(
+                div()
+                    .text_color(rgb(0xff9c91))
+                    .child(format!("History unavailable · {e}")),
+            );
+        }
+        let enabled = history.enabled();
+        let keep = history.keep();
+        let mut settings = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                control(
+                    "record-live",
+                    if enabled {
+                        "Pause recording"
+                    } else {
+                        "Start recording"
+                    },
+                    enabled,
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.usage.history.settings(!enabled, keep);
+                    s.usage.confirm = false;
+                    cx.notify();
+                })),
+            )
+            .child(div().ml_2().text_color(rgb(MUTED)).child("Keep"));
+        for n in [7, 30, 90] {
+            settings = settings.child(
+                control(("keep-live", n as usize), format!("{n} days"), n == keep).on_click(
+                    cx.listener(move |s, _, _, cx| {
+                        s.usage.history.settings(enabled, n);
+                        s.usage.period = s.usage.period.min(n);
+                        s.usage.confirm = false;
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        settings = settings.child(div().flex_1()).child(
+            control(
+                "clear-live",
+                if self.usage.confirm {
+                    "Confirm deletion"
+                } else {
+                    "Delete history"
+                },
+                false,
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                if s.usage.confirm {
+                    s.usage.history.clear();
+                }
+                s.usage.confirm = !s.usage.confirm;
+                cx.notify();
+            })),
+        );
+        if self.usage.confirm {
+            settings = settings.child(control("cancel-clear-live", "Cancel", false).on_click(
+                cx.listener(|s, _, _, cx| {
+                    s.usage.confirm = false;
+                    cx.notify();
+                }),
+            ));
+        }
+        let status = if self.feed_error.is_some() || self.link_error.is_some() {
+            "Updates interrupted"
+        } else if enabled {
+            "Recording locally"
+        } else {
+            "Recording off"
+        };
+        body=body.child(div().bg(rgb(PANEL)).rounded_lg().p_4()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(status))
+            .child(div().mt_1().mb_3().text_color(rgb(MUTED)).child("Daily byte totals while This device is open. Shortening retention deletes older days immediately."))
+            .child(settings));
+        let mut ranges = div().flex().gap_2().items_center().flex_wrap();
+        for n in [1, 7, 30, 90].into_iter().filter(|n| *n <= keep) {
+            ranges = ranges.child(
+                control(
+                    ("period-live", n as usize),
+                    if n == 1 {
+                        "Today".into()
+                    } else {
+                        format!("{n} days")
+                    },
+                    n == self.usage.period,
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.usage.period = n;
+                    cx.notify();
+                })),
+            );
+        }
+        body = body.child(
+            ranges.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("UTC · Includes today"),
+            ),
+        );
+        let totals = history.totals(self.usage.period);
+        if totals.is_empty() {
+            return body.child(div().p_4().rounded_lg().bg(rgb(PANEL)).child(if enabled{"No bytes recorded in this period yet."}else{"Start recording to save real network totals on this device. Demo history stays separate."}));
+        }
+        body = body
+            .child("Network interfaces")
+            .child(div().text_color(rgb(MUTED)).child(
+            "Includes unattributed traffic. A VPN and its underlying link can carry the same data.",
+        ));
+        for (key, [rx, tx]) in totals {
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .rounded_lg()
+                    .bg(rgb(PANEL))
+                    .p_4()
+                    .child(
+                        div().flex_1().child(key.link.clone()).child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(key.kind.clone()),
+                        ),
+                    )
+                    .child(div().text_color(rgb(DOWN)).child(format!("↓ {}", size(rx))))
+                    .child(div().text_color(rgb(UP)).child(format!("↑ {}", size(tx)))),
+            );
+        }
+        body
+    }
+}

@@ -1,0 +1,327 @@
+//! Real counters have a separate database and consent from the simulation.
+use crate::storage::{data_dir, today};
+use rusqlite::{Connection, params};
+use std::{collections::BTreeMap, fs::File, os::unix::fs::DirBuilderExt, sync::mpsc, thread};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Key {
+    pub link: String,
+    pub kind: String,
+    // Empty for device counters. Never infer an app from a shared interface.
+    pub app: String,
+}
+
+pub struct Reading {
+    pub key: Key,
+    pub generation: u64,
+    pub bytes: [u64; 2],
+}
+
+type Rows = BTreeMap<(i64, Key), [u64; 2]>;
+#[derive(Default)]
+struct Ledger {
+    days: Rows,
+    previous: BTreeMap<Key, (u64, [u64; 2])>,
+    enabled: bool,
+    keep: i64,
+}
+
+enum Change {
+    Settings(bool, i64),
+    Clear,
+    Sample(i64, Rows),
+}
+
+impl Ledger {
+    fn load(db: &Connection, day: i64) -> Result<Self> {
+        db.execute_batch("CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY, enabled INTEGER, keep INTEGER);
+        INSERT OR IGNORE INTO preferences VALUES(1,0,30);
+        CREATE TABLE IF NOT EXISTS usage(day INTEGER, link TEXT, kind TEXT, app TEXT, rx INTEGER, tx INTEGER, PRIMARY KEY(day,link,kind,app));")?;
+        let (enabled, keep) =
+            db.query_row("SELECT enabled,keep FROM preferences WHERE id=1", [], |r| {
+                Ok((r.get(0)?, r.get::<_, i64>(1)?))
+            })?;
+        if ![7, 30, 90].contains(&keep) {
+            return Err("Invalid history retention".into());
+        }
+        db.execute("DELETE FROM usage WHERE day < ?", [day + 1 - keep])?;
+        let mut query = db.prepare("SELECT day,link,kind,app,rx,tx FROM usage")?;
+        let days = query
+            .query_map([], |r| {
+                Ok((
+                    (
+                        r.get(0)?,
+                        Key {
+                            link: r.get(1)?,
+                            kind: r.get(2)?,
+                            app: r.get(3)?,
+                        },
+                    ),
+                    [
+                        r.get::<_, i64>(4)?
+                            .try_into()
+                            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                        r.get::<_, i64>(5)?
+                            .try_into()
+                            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                    ],
+                ))
+            })?
+            .collect::<rusqlite::Result<Rows>>()?;
+        Ok(Self {
+            days,
+            enabled,
+            keep,
+            ..Default::default()
+        })
+    }
+
+    fn sample(&mut self, day: i64, readings: Vec<Reading>) -> Option<Change> {
+        let before = self.days.len();
+        self.days.retain(|(d, _), _| *d > day - self.keep);
+        let mut changed = Rows::new();
+        let old = std::mem::take(&mut self.previous);
+        if self.enabled {
+            for Reading {
+                key,
+                generation,
+                bytes,
+            } in readings
+            {
+                self.previous.insert(key.clone(), (generation, bytes));
+                let Some(&(id, last)) = old.get(&key) else {
+                    continue;
+                };
+                if id != generation || bytes == last || bytes[0] < last[0] || bytes[1] < last[1] {
+                    continue;
+                }
+                let row = (day, key);
+                let total = self.days.entry(row.clone()).or_default();
+                for i in 0..2 {
+                    total[i] = total[i].saturating_add(bytes[i] - last[i]);
+                }
+                changed.insert(row, *total);
+            }
+        }
+        (before != self.days.len() || !changed.is_empty()).then_some(Change::Sample(day, changed))
+    }
+}
+
+fn save(db: &mut Connection, change: Change) -> Result<()> {
+    let tx = db.transaction()?;
+    let mut day = today();
+    match change {
+        Change::Settings(enabled, keep) => {
+            tx.execute(
+                "UPDATE preferences SET enabled=?,keep=? WHERE id=1",
+                params![enabled, keep],
+            )?;
+        }
+        Change::Clear => {
+            tx.execute("DELETE FROM usage", [])?;
+        }
+        Change::Sample(date, rows) => {
+            day = date;
+            let mut put = tx.prepare_cached("INSERT OR REPLACE INTO usage VALUES(?,?,?,?,?,?)")?;
+            for ((d, key), [rx, tx]) in rows {
+                put.execute(params![
+                    d,
+                    key.link,
+                    key.kind,
+                    key.app,
+                    i64::try_from(rx)?,
+                    i64::try_from(tx)?
+                ])?;
+            }
+        }
+    }
+    tx.execute(
+        "DELETE FROM usage WHERE day <= ? - (SELECT keep FROM preferences WHERE id=1)",
+        [day],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub struct History {
+    ledger: Ledger,
+    pub error: Option<String>,
+    sender: Option<mpsc::Sender<Change>>,
+    failures: mpsc::Receiver<String>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+fn open() -> Result<(File, Connection, Ledger)> {
+    let dir = data_dir().ok_or("Missing user data directory")?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    let lock = File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join("usage.lock"))?;
+    lock.try_lock()
+        .map_err(|_| "Cannot lock history. Check for another open Lane window.")?;
+    let db = Connection::open(dir.join("usage.sqlite3"))?;
+    let ledger = Ledger::load(&db, today())?;
+    Ok((lock, db, ledger))
+}
+
+impl History {
+    pub fn open() -> Self {
+        let (fail, failures) = mpsc::channel();
+        let mut history = Self {
+            ledger: Ledger::default(),
+            error: None,
+            sender: None,
+            failures,
+            worker: None,
+        };
+        match open() {
+            Err(e) => history.error = Some(e.to_string()),
+            Ok((lock, mut db, ledger)) => {
+                let (sender, commands) = mpsc::channel();
+                history.ledger = ledger;
+                history.sender = Some(sender);
+                history.worker = Some(thread::spawn(move || {
+                    let _lock = lock;
+                    for change in commands {
+                        if let Err(e) = save(&mut db, change) {
+                            let _ = fail.send(e.to_string());
+                            break;
+                        }
+                    }
+                }));
+            }
+        }
+        history
+    }
+    fn send(&mut self, change: Change) {
+        if let Some(sender) = &self.sender
+            && sender.send(change).is_err()
+        {
+            self.error = Some("History writer stopped".into());
+        }
+    }
+    pub fn enabled(&self) -> bool {
+        self.error.is_none() && self.ledger.enabled
+    }
+    pub fn keep(&self) -> i64 {
+        self.ledger.keep
+    }
+    pub fn reset(&mut self) {
+        self.ledger.previous.clear();
+    }
+    pub fn sample(&mut self, readings: Vec<Reading>) {
+        if let Ok(message) = self.failures.try_recv() {
+            self.error = Some(message);
+        }
+        if self.error.is_none()
+            && let Some(change) = self.ledger.sample(today(), readings)
+        {
+            self.send(change);
+        }
+    }
+    pub fn settings(&mut self, enabled: bool, keep: i64) {
+        if ![7, 30, 90].contains(&keep) {
+            return;
+        }
+        self.reset();
+        self.ledger.enabled = enabled;
+        self.ledger.keep = keep;
+        let first = today() + 1 - keep;
+        self.ledger.days.retain(|(d, _), _| *d >= first);
+        self.send(Change::Settings(enabled, keep));
+    }
+    pub fn clear(&mut self) {
+        self.reset();
+        self.ledger.days.clear();
+        self.send(Change::Clear);
+    }
+    pub fn totals(&self, period: i64) -> BTreeMap<&Key, [u64; 2]> {
+        let day = today();
+        let mut totals = BTreeMap::new();
+        for ((d, key), bytes) in &self.ledger.days {
+            if *d <= day && *d > day - period {
+                let t = totals.entry(key).or_insert([0u64; 2]);
+                for i in 0..2 {
+                    t[i] = t[i].saturating_add(bytes[i]);
+                }
+            }
+        }
+        totals
+    }
+}
+
+impl Drop for History {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn read(generation: u64, rx: u64, tx: u64) -> Vec<Reading> {
+        vec![Reading {
+            key: Key {
+                link: "eth".into(),
+                kind: "Ethernet".into(),
+                app: String::new(),
+            },
+            generation,
+            bytes: [rx, tx],
+        }]
+    }
+    #[test]
+    fn only_consecutive_samples_of_the_same_device_count() {
+        let mut l = Ledger {
+            enabled: true,
+            keep: 7,
+            ..Default::default()
+        };
+        for readings in [
+            read(1, 100, 30),
+            read(1, 1, 60),
+            read(2, 300, 100),
+            vec![],
+            read(2, 500, 200),
+        ] {
+            assert!(l.sample(10, readings).is_none());
+        }
+        l.sample(10, read(2, 523, 202));
+        l.enabled = false;
+        l.sample(10, read(2, 900, 650));
+        l.enabled = true;
+        l.sample(10, read(2, 1000, 800));
+        assert_eq!(l.days.values().next(), Some(&[23, 2]));
+    }
+    #[test]
+    fn sqlite_reopen_expiry_and_clear() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        let day = today();
+        let mut l = Ledger::load(&db, day)?;
+        assert!(!l.enabled);
+        save(&mut db, Change::Settings(true, 30))?;
+        l = Ledger::load(&db, day)?;
+        l.sample(day - 7, read(1, 50, 20));
+        save(&mut db, l.sample(day - 7, read(1, 70, 30)).unwrap())?;
+        save(&mut db, l.sample(day, read(1, 100, 80)).unwrap())?;
+        save(&mut db, l.sample(day, read(1, 110, 90)).unwrap())?;
+        assert_eq!(Ledger::load(&db, day)?.days, l.days);
+        save(&mut db, Change::Settings(false, 7))?;
+        let l = Ledger::load(&db, day)?;
+        assert!(!l.enabled);
+        assert_eq!(l.days.values().copied().collect::<Vec<_>>(), vec![[40, 60]]);
+        save(&mut db, Change::Clear)?;
+        assert!(Ledger::load(&db, day)?.days.is_empty());
+        Ok(())
+    }
+}

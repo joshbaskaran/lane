@@ -8,6 +8,14 @@ use std::{collections::BTreeMap, env, path::PathBuf, sync::mpsc, thread, time::S
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub type Days = BTreeMap<i64, Breakdown>;
 
+pub fn data_dir() -> Option<PathBuf> {
+    env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .map(|base| base.join("lane"))
+}
+
 pub fn today() -> i64 {
     (SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -138,11 +146,7 @@ pub struct Store {
 }
 impl Store {
     pub fn open() -> Self {
-        let dir = env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-            .map(|base| base.join("lane"));
+        let dir = data_dir();
         Self::open_dir(dir)
     }
     fn open_dir(dir: Option<PathBuf>) -> Self {

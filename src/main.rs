@@ -3,6 +3,7 @@ mod demo;
 mod discovery;
 mod filter;
 mod graph;
+mod history;
 mod ipc;
 mod launch;
 mod routing;
