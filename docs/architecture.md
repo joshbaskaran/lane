@@ -81,3 +81,17 @@ The alternate resolver must answer through the main table before the terminal un
 Before switching routes, the lab explicitly rejects the old source while that address is still assigned. The existing UDP send fails and the old TCP receiver gets no queued query during bounded checks before and after recovery. Fresh sockets use the new source as observed by the server. The lab removes the old address, withdraws and restores the selected route, and repeats the exchange.
 
 This tests an explicit lab policy. Changing the preferred source alone does not guarantee that existing sockets stop sending. Applications may need to reconnect. Direct port 53 checks do not establish isolation for system resolver IPC, shared caches, encrypted DNS or a desktop application's resolver selection.
+
+### Shared resolver and encrypted DNS
+
+The validator embeds a Python 3.12+ test helper so the Cargo executable can use the system TLS implementation and glibc without shipping certificate keys or adding TLS dependencies to the desktop app. The helper starts in the disposable receiver namespace, binds listeners on TCP 853 and 443, then joins the lab client namespace via the supervisor's open namespace descriptor. The listening sockets retain their original namespace.
+
+Two fresh Python clients call glibc getaddrinfo for `lane.test.` in sequence. Each uses a temporary chroot containing only a DNS-only NSS configuration and a resolv.conf pointing to the same loopback stub at 127.0.0.53. The chroot keeps host resolver files and filesystem service sockets out of the lookup. The stub forwards one query over DoT and the next over HTTPS with HTTP/1.1 POST. Both use a fixed A record and numeric upstream addresses over each IP family.
+
+- During route withdrawal both transports must fail with network unreachable. The stub sends SERVFAIL and each client must report a temporary resolution failure.
+- With the selected route restored, the receiver checks the expected source and request bytes. The client verifies the ephemeral certificate against the name `resolver.test`, rejects a mismatched name and checks the DNS reply. Both glibc clients must receive 192.0.2.42.
+- Both phases reject connections to the alternate upstream. The validator also checks the synthetic direct DNS listeners for unintended plaintext traffic.
+
+The interpreter runs in isolated mode with an empty environment. OpenSSL generates a one-day test certificate and key in a private temporary directory under /tmp. Normal exit removes the directory. A forced termination can leave that directory behind. Process exit releases the namespace-local listeners. No host trust store, DNS settings or services change.
+
+This exercises glibc's DNS path to a shared test stub within one routing group. The stub is recreated for recovery. Host systemd-resolved IPC, persistent caches, concurrent groups with different policies, browser resolver choices and HTTP/3 remain untested. The routing policy limits upstream reachability by address and does not identify encrypted DNS within arbitrary HTTPS traffic.

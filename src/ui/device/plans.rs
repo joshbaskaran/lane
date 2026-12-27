@@ -27,6 +27,7 @@ struct Plan {
 pub(crate) struct Plans {
     drafts: BTreeMap<Identity, Plan>,
     check: Check,
+    show_details: bool,
 }
 
 #[derive(Default)]
@@ -355,8 +356,7 @@ impl Device {
         };
         let summary = match &plans.check {
             Check::Idle => {
-                "Check link switches, address changes and DNS isolation over IPv4 and IPv6."
-                    .to_owned()
+                "Check link switches, address changes and shared DNS over TLS and HTTPS.".to_owned()
             }
             Check::Running => "Checking IPv4 and IPv6 on disposable links…".to_owned(),
             Check::Finished { lines, success } => {
@@ -411,15 +411,33 @@ impl Device {
                         .child(lab_observation("Same IP", "Open TCP queued data during the outage and delivered it after recovery."))
                         .child(lab_observation("New IP", "The lab blocked the old source. Reconnecting used the new address."))
                         .child(lab_observation("DNS", "Local test resolvers stayed separate. The alternate resolver was blocked."))
-                        .child(div().mt_2().text_sm().text_color(rgb(MUTED)).child("Your device’s DNS settings were not tested.")),
+                        .child(lab_observation("Encrypted", "Two clients shared a test resolver. DNS over TLS and HTTPS resumed after recovery."))
+                        .child(div().mt_2().text_sm().text_color(rgb(MUTED)).child("Your device’s resolver and apps were not tested.")),
+
                 );
-            }
-            for line in lines {
-                let (text, color) = match line.strip_prefix("PASS  ") {
-                    Some(text) => (format!("✓   {text}"), ACCENT),
-                    None => (line.clone(), 0xfbbf24),
+                let toggle = if plans.show_details {
+                    "Hide individual checks"
+                } else {
+                    "Show individual checks"
                 };
-                card = card.child(div().mt_2().text_sm().text_color(rgb(color)).child(text));
+                card = card.child(control("lab-details", toggle, false).mt_2().on_click(
+                    cx.listener(|s, _, _, cx| {
+                        s.plans.update(cx, |state, cx| {
+                            state.show_details = !state.show_details;
+                            cx.notify();
+                        });
+                        cx.notify();
+                    }),
+                ));
+            }
+            if !success || plans.show_details {
+                for line in lines {
+                    let (text, color) = match line.strip_prefix("PASS  ") {
+                        Some(text) => (format!("✓   {text}"), ACCENT),
+                        None => (line.clone(), 0xfbbf24),
+                    };
+                    card = card.child(div().mt_2().text_sm().text_color(rgb(color)).child(text));
+                }
             }
         }
         let mut body = div()

@@ -182,8 +182,41 @@ pub(super) fn run(family: &str, old: &str, peer: &str) -> io::Result<()> {
     other_stub.assert_idle()?;
     resolver.denied()?;
     fallback.denied()?;
+    let shared = |phase: &str| -> io::Result<()> {
+        setns(&server, CloneFlags::CLONE_NEWNET)?;
+        let path = format!("/proc/{}/fd/{}", std::process::id(), client.as_raw_fd());
+        let result = std::process::Command::new("/usr/bin/python3")
+            .env_clear()
+            .args([
+                "-IS",
+                "-c",
+                include_str!("resolver.py"),
+                &path,
+                new,
+                peer,
+                alternate,
+                phase,
+            ])
+            .output()
+            .map_err(|e| {
+                fail(format!(
+                    "Cannot run /usr/bin/python3 for shared DNS checks: {e}"
+                ))
+            })?;
+        setns(&client, CloneFlags::CLONE_NEWNET)?;
+        if !result.status.success() {
+            return Err(fail(format!(
+                "Shared resolver {phase}: {}",
+                String::from_utf8_lossy(&result.stderr).trim()
+            )));
+        }
+        resolver.assert_idle()?;
+        fallback.assert_idle()
+    };
+    shared("outage")?;
     route(&client, family, new, peer, LINKS[1])?;
     resolver.query(new, LINKS[1])?;
+    shared("recovery")?;
     fallback.denied()?;
     blocked(prior.rx.read(&mut [0]), WouldBlock)
 }

@@ -202,6 +202,10 @@ pub(super) fn run(out: &mut impl Write) -> io::Result<()> {
             out,
             "PASS  {label} · new source verified · local DNS isolated · UDP and TCP fallback blocked"
         )?;
+        writeln!(
+            out,
+            "PASS  {label} · shared glibc resolver · DoT + DoH recovery and TLS name checks"
+        )?;
     }
     Ok(())
 }
