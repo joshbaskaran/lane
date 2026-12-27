@@ -1,4 +1,5 @@
 mod plans;
+mod setup;
 mod usage;
 use super::*;
 use crate::discovery::{
@@ -50,6 +51,7 @@ pub struct Device {
     apps: Vec<Application>,
     search: Entity<InputState>,
     tab: usize,
+    checks: Vec<crate::setup::Check>,
     usage: usage::Usage,
     installed: bool,
     internal: bool,
@@ -117,6 +119,7 @@ impl Device {
             apps: vec![],
             search,
             tab: 0,
+            checks: crate::setup::checks(),
             usage: usage::Usage::new(),
             installed: false,
             internal: false,
@@ -504,7 +507,7 @@ impl Render for Device {
         let mut tabs = div().flex().flex_wrap().items_center().gap_2().my_4();
         let alerts = self.usage.history.warnings();
         let active = self.plans.read(cx).active_count();
-        for (i, label) in ["Networks", "Applications", "Routing lab", "Usage"]
+        for (i, label) in ["Networks", "Applications", "Routing lab", "Usage", "Setup"]
             .into_iter()
             .enumerate()
         {
@@ -636,7 +639,9 @@ impl Render for Device {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(if self.tab == 3 {
+                    .child(if self.tab == 4 {
+                        self.setup_panel(cx)
+                    } else if self.tab == 3 {
                         self.usage_panel(cx)
                     } else if self.tab == 2 {
                         self.lab(cx)

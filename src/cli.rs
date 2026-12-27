@@ -1,23 +1,45 @@
 use crate::ipc;
 use std::{io, process::ExitCode};
 
-pub const HELP: &str =
-    "Usage: lane [--demo | --live | daemon | status | networks | applications | validate-routing | launch ...]
+pub const HELP: &str = "Usage: lane [--demo | --live | COMMAND [--json] | --version]
   --demo         Simulate routing and usage (default)
   --live         Inspect this device and review rootless launches
-  daemon         Run the read-only discovery service in the foreground
+  doctor         Check launch requirements without changing the system
+  usage          Show recorded bytes for today (UTC)
+  daemon         Run discovery and optional background recording
   status         Check the current user's service
   networks       List service interfaces
   applications   List running application groups from the service
+  --json         Supported by doctor, usage, status, networks and applications
   launch IFACE [--backup IFACE | --fallback] -- /absolute/program [ARGS...]
                  Start a new process on one network (experimental)
   validate-routing  Test policy routing in a disposable network namespace";
 
-pub fn run(command: &str) -> ExitCode {
-    match execute(command) {
+pub fn options(command: &str, tail: &[std::ffi::OsString]) -> Option<bool> {
+    match command {
+        "doctor" | "usage" | "status" | "networks" | "applications" if tail == ["--json"] => {
+            Some(true)
+        }
+        "doctor" | "usage" | "status" | "networks" | "applications" | "daemon"
+        | "validate-routing"
+            if tail.is_empty() =>
+        {
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
+fn emit(mut out: impl io::Write, data: &impl serde::Serialize) -> io::Result<()> {
+    serde_json::to_writer(&mut out, data)?;
+    writeln!(out)
+}
+
+pub fn run(command: &str, json: bool) -> ExitCode {
+    match execute(command, json) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            if matches!(command, "daemon" | "validate-routing") {
+            if matches!(command, "daemon" | "validate-routing" | "doctor" | "usage") {
                 eprintln!("Lane: {e}");
             } else {
                 eprintln!(
@@ -29,16 +51,78 @@ pub fn run(command: &str) -> ExitCode {
         }
     }
 }
-fn execute(command: &str) -> io::Result<()> {
+fn execute(command: &str, json: bool) -> io::Result<()> {
     use io::Write;
     if command == "daemon" {
         return ipc::serve();
     }
     let mut out = io::stdout().lock();
     match command {
+        "doctor" => {
+            let checks = crate::setup::checks();
+            let ready = crate::setup::ready(&checks);
+            if json {
+                emit(
+                    &mut out,
+                    &serde_json::json!({"requirements_present":ready,"checks":checks}),
+                )?;
+            } else {
+                for c in checks {
+                    writeln!(
+                        out,
+                        "{:<10} {}  {}",
+                        if c.available {
+                            "Found"
+                        } else if c.required {
+                            "Missing"
+                        } else {
+                            "Optional"
+                        },
+                        c.name,
+                        if c.available { "" } else { c.guidance }
+                    )?;
+                }
+                writeln!(
+                    out,
+                    "Run lane validate-routing to test isolated routing. Link DNS and internet access are unverified."
+                )?;
+            }
+            if ready {
+                Ok(())
+            } else {
+                Err(io::Error::other("Missing launch requirements"))
+            }
+        }
+        "usage" => {
+            let rows =
+                crate::history::recorded_today().map_err(|e| io::Error::other(e.to_string()))?;
+            if json {
+                return emit(out, &rows);
+            }
+            writeln!(
+                out,
+                "Today (UTC)  ·  Recorded bytes  ·  Overlapping measurements"
+            )?;
+            writeln!(out, "Network\tSource\tApplication\tDownload\tUpload")?;
+            for r in rows {
+                writeln!(
+                    out,
+                    "{}\t{}\t{}\t{}\t{}",
+                    r.network.escape_debug(),
+                    r.source.escape_debug(),
+                    r.application.escape_debug(),
+                    r.down,
+                    r.up
+                )?;
+            }
+            Ok(())
+        }
         "validate-routing" => crate::validation::run(&mut out),
         "status" => {
             let status = ipc::status()?;
+            if json {
+                return emit(out, &status);
+            }
             writeln!(
                 out,
                 "Lane {} · read-only service online · protocol {} · uptime {}s",
@@ -48,7 +132,11 @@ fn execute(command: &str) -> io::Result<()> {
             )
         }
         "networks" => {
-            for n in ipc::snapshot()?.links.map_err(io::Error::other)? {
+            let links = ipc::snapshot()?.links.map_err(io::Error::other)?;
+            if json {
+                return emit(out, &links);
+            }
+            for n in links {
                 writeln!(
                     out,
                     "{}\t{}\t{}",
@@ -60,12 +148,16 @@ fn execute(command: &str) -> io::Result<()> {
             Ok(())
         }
         "applications" => {
-            for app in ipc::snapshot()?
+            let apps: Vec<_> = ipc::snapshot()?
                 .apps
                 .map_err(io::Error::other)?
                 .into_iter()
                 .filter(|a| !a.pids.is_empty())
-            {
+                .collect();
+            if json {
+                return emit(out, &apps);
+            }
+            for app in apps {
                 writeln!(
                     out,
                     "{}\t{}\t{}",
@@ -81,4 +173,13 @@ fn execute(command: &str) -> io::Result<()> {
             "Unknown command",
         )),
     }
+}
+
+#[test]
+fn json_is_only_for_queries() {
+    let flag = ["--json".into()];
+    assert_eq!(options("usage", &flag), Some(true));
+    assert_eq!(options("doctor", &[]), Some(false));
+    assert_eq!(options("daemon", &flag), None);
+    assert_eq!(options("status", &["bad".into()]), None);
 }

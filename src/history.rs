@@ -382,6 +382,40 @@ impl Drop for History {
     }
 }
 
+#[derive(serde::Serialize)]
+pub struct Recorded {
+    pub network: String,
+    pub source: String,
+    pub application: String,
+    pub down: i64,
+    pub up: i64,
+}
+
+pub fn recorded_today() -> Result<Vec<Recorded>> {
+    let path = data_dir()
+        .ok_or("Missing user data directory")?
+        .join("usage.sqlite3");
+    if !path.try_exists()? {
+        return Ok(vec![]);
+    }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    recorded(&db, today())
+}
+fn recorded(db: &Connection, day: i64) -> Result<Vec<Recorded>> {
+    let mut q =
+        db.prepare("SELECT link,kind,app,rx,tx FROM usage WHERE day=? ORDER BY link,kind,app")?;
+    Ok(q.query_map([day], |r| {
+        Ok(Recorded {
+            network: r.get(0)?,
+            source: r.get(1)?,
+            application: r.get(2)?,
+            down: r.get(3)?,
+            up: r.get(4)?,
+        })
+    })?
+    .collect::<rusqlite::Result<_>>()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +471,9 @@ mod tests {
         save(&mut db, l.sample(day, read(1, 100, 80)).unwrap())?;
         save(&mut db, l.sample(day, read(1, 110, 90)).unwrap())?;
         assert_eq!(Ledger::load(&db, day)?.days, l.days);
+        let rows = recorded(&db, day)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].down, rows[0].up), (40, 60));
         save(&mut db, Change::Settings(false, 7))?;
         let l = Ledger::load(&db, day)?;
         assert!(!l.enabled);

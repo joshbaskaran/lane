@@ -107,3 +107,11 @@ Open Rules and select an app to edit its assignment. Selecting a different prima
 History recording starts enabled. Settings lets you pause it, clear saved usage or retain 7, 30 (default) or 90 UTC calendar days including today. Shortening retention removes older data immediately. Clearing does not stop recording or reset live session counters. Only simulated traffic generated while Lane is running counts toward history.
 
 For session continuity, see the [development handoff](docs/handoff.md).
+
+## Setup and CLI
+
+Open **This device → Setup** for dependency checks, the isolated routing lab, installed applications and recording preferences. The checks inspect local files and user identity. They never install packages, start services or change routes.
+
+Run `lane doctor` without a daemon. Exit status 1 means a required component is missing. A successful inventory cannot verify namespace permissions, DNS or connectivity. Run `lane validate-routing` separately. Use `lane usage` for today's recorded UTC byte totals without enabling collection. The query opens the database read-only and returns no rows if it does not exist.
+
+Append `--json` to `doctor`, `usage`, `status`, `networks` or `applications` for scripts. Service queries still require the daemon. Use `lane --version` for the local version.

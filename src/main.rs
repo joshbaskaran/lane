@@ -7,6 +7,7 @@ mod history;
 mod ipc;
 mod launch;
 mod routing;
+mod setup;
 mod storage;
 mod ui;
 mod validation;
@@ -21,12 +22,15 @@ fn main() -> ExitCode {
         return launch::execute(command, rest);
     }
     let live = args == ["--live"];
-    if let [arg] = args.as_slice()
-        && let Some(
-            command @ ("daemon" | "status" | "networks" | "applications" | "validate-routing"),
-        ) = arg.to_str()
+    if let [command, tail @ ..] = args.as_slice()
+        && let Some(command) = command.to_str()
+        && let Some(json) = cli::options(command, tail)
     {
-        return cli::run(command);
+        return cli::run(command, json);
+    }
+    if args == ["--version"] {
+        println!("Lane {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
     }
     if args == ["--help"] {
         println!("{}", cli::HELP);
