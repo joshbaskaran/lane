@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     graph::{DOWN, UP, amount},
-    history::{History, Key, Reading},
+    history::History,
 };
 
 pub(super) struct Usage {
@@ -35,22 +35,11 @@ impl Device {
         let mut readings = vec![];
         if history.enabled() {
             readings.extend(self.plans.read(cx).readings());
-            for link in &self.links {
-                let info = &link.info;
-                if !info.internal
-                    && let (Some(index), Some(bytes)) = (info.index, info.counters)
-                {
-                    readings.push(Reading {
-                        key: Key {
-                            link: info.name.clone(),
-                            kind: info.kind.clone(),
-                            app: String::new(),
-                        },
-                        generation: index.into(),
-                        bytes,
-                    });
-                }
-            }
+            readings.extend(
+                self.links
+                    .iter()
+                    .filter_map(|l| crate::history::background::interface(&l.info)),
+            );
         }
         history.sample(readings);
     }
@@ -186,7 +175,16 @@ impl Device {
         } else {
             "Recording off"
         };
-        let notice = "Saves network names, GUI launch names and daily bytes while This device is open. Shorter retention deletes older days.";
+        let notice = "Saves interface and GUI launch names with daily byte totals. Shorter retention deletes older days.";
+        let background = history.background();
+        let hint = match (background, enabled, &self.source) {
+            (false, ..) => "Closing This device stops recording.",
+            (_, false, _) => "Recording paused in this window and the service.",
+            (_, true, Some(Source::Service { .. })) => {
+                "The user service records interfaces when this view closes."
+            }
+            _ => "Background recording needs the Lane user service.",
+        };
         body = body.child(
             div()
                 .bg(rgb(PANEL))
@@ -194,7 +192,33 @@ impl Device {
                 .p_4()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(status))
                 .child(div().mt_1().mb_3().text_color(rgb(MUTED)).child(notice))
-                .child(settings),
+                .child(settings)
+                .child(
+                    div()
+                        .mt_2()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            control(
+                                "background-usage",
+                                if background {
+                                    "Background on"
+                                } else {
+                                    "Background off"
+                                },
+                                background,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, _, cx| {
+                                    s.usage.history.set_background(!background);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(div().text_xs().text_color(rgb(MUTED)).child(hint)),
+                ),
         );
         let mut ranges = div().flex().gap_2().items_center().flex_wrap();
         for n in [1, 7, 30, 90].into_iter().filter(|n| *n <= keep) {

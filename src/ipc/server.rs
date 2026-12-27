@@ -88,6 +88,7 @@ pub fn serve() -> io::Result<()> {
             e
         }
     })?;
+    crate::history::background::start()?;
     let started = Instant::now();
     let (tx, rx) = mpsc::sync_channel(MAX_CLIENTS);
     let collector = thread::Builder::new()

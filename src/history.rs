@@ -1,4 +1,5 @@
 //! Real counters have a separate database and consent from the simulation.
+pub mod background;
 use crate::storage::{data_dir, today};
 use rusqlite::{Connection, params};
 use std::{collections::BTreeMap, fs::File, os::unix::fs::DirBuilderExt, sync::mpsc, thread};
@@ -26,11 +27,13 @@ struct Ledger {
     limits: BTreeMap<String, i64>,
     previous: BTreeMap<Key, (u64, [u64; 2])>,
     enabled: bool,
+    background: bool,
     keep: i64,
 }
 
 enum Change {
     Settings(bool, i64),
+    Background(bool),
     Limit(String, i64),
     Clear,
     Sample(i64, Rows),
@@ -48,6 +51,8 @@ impl Ledger {
     fn load(db: &Connection, day: i64) -> Result<Self> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY, enabled INTEGER, keep INTEGER);
         INSERT OR IGNORE INTO preferences VALUES(1,0,30);
+        CREATE TABLE IF NOT EXISTS collection(id INTEGER PRIMARY KEY, background INTEGER NOT NULL, epoch INTEGER NOT NULL);
+        INSERT OR IGNORE INTO collection VALUES(1,0,0);
         CREATE TABLE IF NOT EXISTS limits(link TEXT PRIMARY KEY, mb INTEGER CHECK(mb>0));
         CREATE TABLE IF NOT EXISTS usage(day INTEGER, link TEXT, kind TEXT, app TEXT, rx INTEGER, tx INTEGER, PRIMARY KEY(day,link,kind,app));")?;
         let (enabled, keep) =
@@ -85,7 +90,11 @@ impl Ledger {
             .prepare("SELECT link,mb FROM limits")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
+        let background = db.query_row("SELECT background FROM collection WHERE id=1", [], |r| {
+            r.get(0)
+        })?;
         Ok(Self {
+            background,
             limits,
             days,
             enabled,
@@ -129,6 +138,9 @@ fn save(db: &mut Connection, change: Change) -> Result<()> {
     let tx = db.transaction()?;
     let mut day = today();
     match change {
+        Change::Background(enabled) => {
+            tx.execute("UPDATE collection SET background=? WHERE id=1", [enabled])?;
+        }
         Change::Settings(enabled, keep) => {
             tx.execute(
                 "UPDATE preferences SET enabled=?,keep=? WHERE id=1",
@@ -191,11 +203,17 @@ fn open() -> Result<(File, Connection, Ledger)> {
         .write(true)
         .truncate(false)
         .open(dir.join("usage.lock"))?;
-    lock.try_lock()
-        .map_err(|_| "Cannot lock history. Check for another open Lane window.")?;
-    let db = Connection::open(dir.join("usage.sqlite3"))?;
-    let ledger = Ledger::load(&db, today())?;
-    Ok((lock, db, ledger))
+    // Background ticks only hold the lock for one short transaction.
+    for _ in 0..20 {
+        if lock.try_lock().is_ok() {
+            let db = Connection::open(dir.join("usage.sqlite3"))?;
+            let ledger = Ledger::load(&db, today())?;
+            db.execute("UPDATE collection SET epoch=epoch+1 WHERE id=1", [])?;
+            return Ok((lock, db, ledger));
+        }
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Err("Cannot lock history. Check for another open Lane window.".into())
 }
 
 impl History {
@@ -236,6 +254,13 @@ impl History {
     }
     pub fn enabled(&self) -> bool {
         self.error.is_none() && self.ledger.enabled
+    }
+    pub fn background(&self) -> bool {
+        self.ledger.background
+    }
+    pub fn set_background(&mut self, enabled: bool) {
+        self.ledger.background = enabled;
+        self.send(Change::Background(enabled));
     }
     pub fn keep(&self) -> i64 {
         self.ledger.keep
