@@ -121,3 +121,7 @@ Append `--json` to `doctor`, `usage`, `status`, `networks` or `applications` for
 Run `cargo run --locked -- --tray` or `lane --tray` to open This device with a Linux StatusNotifierItem menu. Look for **Tray active** at the top of the window. Closing the window keeps the tray, drafts and launch controls available. Select Networks, Applications, Routing lab, Usage or Setup from the menu to restore the window. **Quit Lane** ends the tray and window. Launched programs and the independently managed daemon continue running.
 
 Tray mode does not start the daemon or enable recording. Closing the view releases its history writer, so recording between windows still requires the daemon and the Background setting. If registration fails, Lane opens a regular live window and reports the reason on stderr. The demo and `--live` keep their usual close behavior.
+
+## Local evaluation builds
+
+See the [defensive review](docs/security.md) and [preview checklist](docs/release.md). Run `packaging/preview.sh` on Linux to build and verify a private evaluation archive. Nothing is published or installed. Public distribution remains gated on licensing and verified leak prevention.

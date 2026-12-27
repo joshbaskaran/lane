@@ -69,3 +69,7 @@ Keep host networking, firewall rules, cgroups and privileged services untouched 
 ## M10 verification
 
 Run `cargo run --locked -- doctor` and `cargo run --locked -- usage --json`. With a Wayland session, Xwayland, xauth, libX11, dbus-run-session, Python D-Bus bindings and GLib available, run `/usr/bin/python3 -I tests/tray.py` after building. The test uses temporary storage, an isolated display and a private session bus. It exercises missing-host fallback and a test StatusNotifierWatcher. Check native desktop menu presentation separately.
+
+## M11 verification
+
+See [local evaluation builds](release.md) and the [defensive review](security.md). Use `python3 -IS tests/cli.py` after building and `cargo test --locked history_workload -- --ignored --nocapture` for the synthetic workload. Recording settings now expand from the Usage toolbar. The private evaluation archive and checksum live under target/preview. No remote CI runs or publication are implied by a local build.
