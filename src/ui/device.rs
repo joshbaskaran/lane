@@ -94,7 +94,7 @@ impl Device {
                     while let Ok(update) = receiver.recv().await {
                         if weak
                             .update(cx, |view, cx| {
-                                view.apply(update);
+                                view.apply(update, cx);
                                 cx.notify();
                             })
                             .is_err()
@@ -133,7 +133,7 @@ impl Device {
         }
     }
 
-    fn apply(&mut self, update: Update) {
+    fn apply(&mut self, update: Update, cx: &App) {
         let snapshot = update.snapshot;
         // Local and service sample times use different monotonic origins.
         if self.source.as_ref().map(std::mem::discriminant)
@@ -189,7 +189,7 @@ impl Device {
             self.usage.history.reset();
         }
         self.sampled = Some(time);
-        self.record_usage();
+        self.record_usage(cx);
     }
 
     fn networks(&self, cx: &mut Context<Self>) -> Div {

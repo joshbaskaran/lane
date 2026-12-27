@@ -28,10 +28,11 @@ fn size(n: u64) -> String {
 }
 
 impl Device {
-    pub(super) fn record_usage(&mut self) {
+    pub(super) fn record_usage(&mut self, cx: &App) {
         let history = &mut self.usage.history;
         let mut readings = vec![];
         if history.enabled() {
+            readings.extend(self.plans.read(cx).readings());
             for link in &self.links {
                 let info = &link.info;
                 if !info.internal
@@ -133,7 +134,7 @@ impl Device {
         };
         body=body.child(div().bg(rgb(PANEL)).rounded_lg().p_4()
             .child(div().font_weight(FontWeight::SEMIBOLD).child(status))
-            .child(div().mt_1().mb_3().text_color(rgb(MUTED)).child("Daily byte totals while This device is open. Shortening retention deletes older days immediately."))
+            .child(div().mt_1().mb_3().text_color(rgb(MUTED)).child("Saves network names, GUI launch names and daily bytes while This device is open. Shorter retention deletes older days."))
             .child(settings));
         let mut ranges = div().flex().gap_2().items_center().flex_wrap();
         for n in [1, 7, 30, 90].into_iter().filter(|n| *n <= keep) {
@@ -170,26 +171,48 @@ impl Device {
             .child(div().text_color(rgb(MUTED)).child(
             "Includes unattributed traffic. A VPN and its underlying link can carry the same data.",
         ));
-        for (key, [rx, tx]) in totals {
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .rounded_lg()
-                    .bg(rgb(PANEL))
-                    .p_4()
-                    .child(
-                        div().flex_1().child(key.link.clone()).child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(key.kind.clone()),
-                        ),
-                    )
-                    .child(div().text_color(rgb(DOWN)).child(format!("↓ {}", size(rx))))
-                    .child(div().text_color(rgb(UP)).child(format!("↑ {}", size(tx)))),
-            );
+        for apps in [false, true] {
+            if apps {
+                body=body.child("Lane applications").child(div().text_color(rgb(MUTED)).child("Private interface traffic by executable and network. These bytes overlap network totals."));
+            }
+            let mut rows = totals
+                .iter()
+                .filter(|(key, _)| key.app.is_empty() != apps)
+                .collect::<Vec<_>>();
+            rows.sort_by_key(|(_, b)| std::cmp::Reverse(b[0].saturating_add(b[1])));
+            if rows.is_empty() {
+                body = body.child(div().p_3().bg(rgb(PANEL)).rounded_lg().child(if apps {
+                    "No measured GUI launches in this period."
+                } else {
+                    "No measured interfaces in this period."
+                }));
+            }
+            for (key, &[rx, tx]) in rows {
+                let (title, subtitle) = if apps {
+                    (&key.app, &key.link)
+                } else {
+                    (&key.link, &key.kind)
+                };
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .rounded_lg()
+                        .bg(rgb(PANEL))
+                        .p_4()
+                        .child(
+                            div().flex_1().child(title.clone()).child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child(subtitle.clone()),
+                            ),
+                        )
+                        .child(div().text_color(rgb(DOWN)).child(format!("↓ {}", size(rx))))
+                        .child(div().text_color(rgb(UP)).child(format!("↑ {}", size(tx)))),
+                );
+            }
         }
         body
     }

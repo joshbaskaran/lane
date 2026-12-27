@@ -66,6 +66,8 @@ pub(super) enum Session {
     Starting,
     Active {
         attachment: Attachment,
+        meter: Option<(u64, [u64; 2])>,
+        rate: Option<[f64; 2]>,
         stop: mpsc::Sender<()>,
         confirm: bool,
     },
@@ -161,19 +163,38 @@ fn supervise(
         .stdout(Stdio::from(OwnedFd::from(writer)))
         .stderr(Stdio::null())
         .spawn()?;
-    let send = |attachment| {
+    let session = u64::from(child.id()) << 32;
+    let mut previous = None;
+    let mut send = |attachment, meter: Option<(u64, [u64; 2])>| {
+        let now = std::time::Instant::now();
+        let rate = meter.and_then(|(id, bytes)| {
+            let (old_id, old, at) = previous?;
+            let elapsed = now.duration_since(at);
+            if old_id != id || elapsed < Duration::from_millis(100) {
+                return None;
+            }
+            rates(old, bytes, elapsed)
+        });
+        previous = meter.map(|(id, b)| (id, b, now));
         let _ = events.send_blocking(Session::Active {
             attachment,
+            meter,
+            rate,
             stop: stop.clone(),
             confirm: false,
         });
     };
-    send(Attachment::Connecting);
+    send(Attachment::Connecting, None);
     loop {
         let mut buf = [0; 512];
         while let Ok(size) = reports.recv(&mut buf) {
-            if let Ok(pin) = serde_json::from_slice(&buf[..size]) {
-                send(Attachment::report(&launch.selection, pin));
+            if let Ok(report) =
+                serde_json::from_slice::<crate::launch::policy::Report>(&buf[..size])
+            {
+                send(
+                    Attachment::report(&launch.selection, report.pin),
+                    report.bytes.map(|b| (session | u64::from(report.epoch), b)),
+                );
             }
         }
         if let Some(status) = child.try_wait()? {
@@ -200,6 +221,33 @@ fn supervise(
 }
 
 impl Plans {
+    pub(in crate::ui::device) fn readings(
+        &self,
+    ) -> impl Iterator<Item = crate::history::Reading> + '_ {
+        self.sessions.iter().filter_map(|(key, state)| {
+            let Session::Active {
+                attachment: Attachment::Primary(link) | Attachment::Backup(link),
+                meter: Some((generation, bytes)),
+                ..
+            } = state
+            else {
+                return None;
+            };
+            let Identity::Executable(path) = key else {
+                return None;
+            };
+            Some(crate::history::Reading {
+                key: crate::history::Key {
+                    link: link.clone(),
+                    kind: "Launch".into(),
+                    app: path.file_name()?.to_str()?.into(),
+                },
+                generation: *generation,
+                bytes: *bytes,
+            })
+        })
+    }
+
     pub(in crate::ui::device) fn active_count(&self) -> usize {
         self.sessions
             .values()
@@ -338,6 +386,7 @@ impl Device {
         for (i, (key, session)) in plans.sessions.iter().enumerate() {
             let Session::Active {
                 attachment,
+                rate,
                 confirm,
                 ..
             } = session
@@ -373,40 +422,46 @@ impl Device {
             } else {
                 attachment.detail()
             };
-            body = body.child(
-                row.child(
-                    div()
-                        .flex_1()
-                        .child(
-                            div().flex().gap_2().child(key.label()).child(
-                                div()
-                                    .text_color(rgb(attachment.color()))
-                                    .child(attachment.label()),
-                            ),
-                        )
-                        .child(div().text_xs().text_color(rgb(MUTED)).child(detail)),
-                )
-                .child(
-                    control(
-                        ("end-session", i),
-                        if *confirm { "Confirm stop" } else { "Stop…" },
-                        false,
+            body =
+                body.child(
+                    row.child(
+                        div()
+                            .flex_1()
+                            .child(
+                                div().flex().gap_2().child(key.label()).child(
+                                    div()
+                                        .text_color(rgb(attachment.color()))
+                                        .child(attachment.label()),
+                                ),
+                            )
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(detail))
+                            .when_some(*rate, |d, [rx, tx]| {
+                                d.child(div().mt_1().text_xs().text_color(rgb(ACCENT)).child(
+                                    format!("Private link   ↓ {}    ↑ {}", speed(rx), speed(tx)),
+                                ))
+                            }),
                     )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.plans.update(cx, |state, cx| {
-                            if let Some(Session::Active { confirm, stop, .. }) =
-                                state.sessions.get_mut(&id)
-                            {
-                                if *confirm {
-                                    let _ = stop.send(());
+                    .child(
+                        control(
+                            ("end-session", i),
+                            if *confirm { "Confirm stop" } else { "Stop…" },
+                            false,
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.plans.update(cx, |state, cx| {
+                                if let Some(Session::Active { confirm, stop, .. }) =
+                                    state.sessions.get_mut(&id)
+                                {
+                                    if *confirm {
+                                        let _ = stop.send(());
+                                    }
+                                    *confirm = !*confirm;
+                                    cx.notify();
                                 }
-                                *confirm = !*confirm;
-                                cx.notify();
-                            }
-                        });
-                    })),
-                ),
-            );
+                            });
+                        })),
+                    ),
+                );
         }
         body
     }
@@ -416,6 +471,29 @@ impl Device {
 mod tests {
     use super::{Attachment, Pin, Selection};
     use super::{Catalog, Identity, Path, Plans, Session, Target, mpsc, supported};
+
+    #[test]
+    fn backup_readings_follow_the_attached_link_and_discard_paths() {
+        let mut plans = Plans::default();
+        let (stop, _) = mpsc::channel();
+        let key = Identity::Executable("/usr/bin/editor".into());
+        plans.sessions.insert(
+            key.clone(),
+            Session::Active {
+                attachment: Attachment::Backup("wifi".into()),
+                meter: Some((42, [123, 456])),
+                rate: None,
+                stop,
+                confirm: false,
+            },
+        );
+        let reading = plans.readings().next().unwrap();
+        assert_eq!(reading.key.app, "editor");
+        assert_eq!(reading.key.link, "wifi");
+        assert_eq!(reading.bytes, [123, 456]);
+        plans.sessions.insert(key, Session::Ended("closed".into()));
+        assert_eq!(plans.readings().count(), 0);
+    }
 
     #[test]
     fn reports_only_label_pinned_links() {
@@ -471,6 +549,8 @@ mod tests {
             key.clone(),
             Session::Active {
                 attachment: Attachment::Primary("wifi".into()),
+                meter: Some((41, [52, 63])),
+                rate: None,
                 stop,
                 confirm: false,
             },
@@ -483,6 +563,9 @@ mod tests {
                 index: Some(5),
             },
         );
+        let reading = state.readings().next();
+        // Desktop display labels are never used as executable identities.
+        assert!(reading.is_none());
         assert_eq!(state.active_count(), 1);
         assert_eq!(state.primary(&key), Some("eth0"));
         assert_eq!(state.active_label(&key).as_deref(), Some("Primary · wifi"));

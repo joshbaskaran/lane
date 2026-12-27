@@ -119,9 +119,23 @@ fn start_guest(program: &OsStr, tail: &[OsString], alias: IpAddr) -> io::Result<
 
 // Only the supervisor writes to the GUI datagram socket. The launch
 // continues independently if the window closes and the receiver disappears.
-fn report(pin: Option<&Pin>) {
+fn tap_bytes(text: &str) -> Option<[u64; 2]> {
+    let line = text
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix("lane0:"))?;
+    let mut fields = line.split_whitespace();
+    Some([fields.next()?.parse().ok()?, fields.nth(7)?.parse().ok()?])
+}
+
+fn report(guest: &Worker, current: Option<&Forward>, epoch: u32) {
     if std::env::var_os("LANE_REPORT").is_some()
-        && let Ok(bytes) = serde_json::to_vec(&pin)
+        && let Ok(bytes) = serde_json::to_vec(&policy::Report {
+            pin: current.map(|a| a.pin.clone()),
+            bytes: current
+                .and_then(|_| fs::read_to_string(format!("/proc/{}/net/dev", guest.0.id())).ok())
+                .and_then(|text| tap_bytes(&text)),
+            epoch,
+        })
     {
         use std::io::Write;
         let _ = io::stdout().lock().write_all(&bytes);
@@ -157,7 +171,8 @@ pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
     .map_err(io::Error::other)?;
     let mut guest = start_guest(program, tail, alias)?;
     let mut current = Some(attach(&guest, link, alias, server)?);
-    report(current.as_ref().map(|active| &active.pin));
+    let mut epoch = 0;
+    report(&guest, current.as_ref(), epoch);
     eprintln!("Lane: attached to {}", link.name);
     loop {
         thread::sleep(POLL);
@@ -171,10 +186,12 @@ pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
             && active.addresses == link.addresses
             && active.worker.0.try_wait()?.is_none()
         {
+            report(&guest, current.as_ref(), epoch);
             continue;
         }
         if current.take().is_some() {
-            report(None);
+            epoch += 1;
+            report(&guest, None, epoch);
             eprintln!("Lane: blocked · uplink lost or changed");
         }
         let Some(link) = next else {
@@ -190,7 +207,7 @@ pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
         match result {
             Ok(active) => {
                 current = Some(active);
-                report(current.as_ref().map(|active| &active.pin));
+                report(&guest, current.as_ref(), epoch);
                 eprintln!("Lane: attached to {}", link.name);
             }
             Err(e) => {
@@ -199,4 +216,14 @@ pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
             }
         }
     }
+}
+
+#[test]
+fn counters_only_use_guest_tap_and_byte_columns() {
+    assert_eq!(
+        tap_bytes("lo: 100 2 3 4 5 6 7 8 999\n lane0: 1024 2 3 4 5 6 7 8 777 9"),
+        Some([1024, 777])
+    );
+    assert_eq!(tap_bytes("lane01: 1024 2 3 4 5 6 7 8 777"), None);
+    assert_eq!(tap_bytes("lane0: 44"), None);
 }

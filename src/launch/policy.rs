@@ -66,6 +66,13 @@ impl Selection {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Report {
+    pub pin: Option<Pin>,
+    pub epoch: u32,
+    pub bytes: Option<[u64; 2]>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
