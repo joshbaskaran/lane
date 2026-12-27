@@ -1,4 +1,5 @@
 mod demo;
+mod filter;
 mod graph;
 mod ui;
 use gpui::{prelude::*, *};
@@ -16,6 +17,7 @@ fn main() -> ExitCode {
     }
     gpui_platform::application().run(|cx| {
         gpui_component::init(cx);
+        gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -50,7 +52,7 @@ fn main() -> ExitCode {
                         }
                     })
                     .detach();
-                    ui::Dashboard::default()
+                    ui::Dashboard::new(window, cx)
                 });
                 cx.new(|cx| gpui_component::Root::new(view, window, cx))
             },

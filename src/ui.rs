@@ -1,9 +1,12 @@
+mod applications;
 use crate::demo::{APPS, Demo, NETWORKS};
+use crate::filter::Filter;
 use crate::{
     demo::Traffic,
     graph::{graph, values},
 };
 use gpui::{prelude::*, *};
+use gpui_component::input::InputState;
 const PAGES: [&str; 6] = [
     "Overview",
     "Applications",
@@ -16,9 +19,12 @@ const PANEL: u32 = 0x181b1e;
 const ACCENT: u32 = 0x2dd4bf;
 const MUTED: u32 = 0x9ba4ae;
 
-#[derive(Default)]
 pub struct Dashboard {
     pub demo: Demo,
+    selected: Option<usize>,
+    search: Entity<InputState>,
+    filter: Filter,
+    network: Option<usize>,
     page: usize,
     compact: bool,
     hide_rates: bool,
@@ -44,7 +50,10 @@ fn control(
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let narrow = window.viewport_size().width < px(980.);
+        let available =
+            window.viewport_size().width - px(if self.selected.is_some() { 294. } else { 0. });
+        let narrow = available < px(890.);
+        let tight = available < px(780.);
         let compact = self.compact || narrow;
         let mut nav = div()
             .flex()
@@ -97,6 +106,7 @@ impl Render for Dashboard {
                 )
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.page = i;
+                    s.selected = None;
                     s.editing = None;
                     cx.notify()
                 })),
@@ -104,11 +114,11 @@ impl Render for Dashboard {
         }
         let live = !self.hide_rates && self.page != 3;
         let mut body = div()
-            .id("body")
+            .id(("body", self.page))
             .flex_1()
             .min_w_0()
             .overflow_y_scroll()
-            .p_6()
+            .p(if tight { px(14.) } else { px(24.) })
             .child(
                 div()
                     .flex()
@@ -121,13 +131,13 @@ impl Render for Dashboard {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(PAGES[self.page]),
                     )
-                    .child(
-                        div()
-                            .text_color(rgb(ACCENT))
-                            .child("●   Demo   ·   Simulated traffic"),
-                    ),
+                    .child(div().text_color(rgb(ACCENT)).text_xs().child(if tight {
+                        "●  Demo"
+                    } else {
+                        "●   Demo   ·   Simulated traffic"
+                    })),
             );
-        if live && self.page != 5 {
+        if live && self.page != 5 && !tight {
             body = body.child(
                 div()
                     .flex()
@@ -150,7 +160,7 @@ impl Render for Dashboard {
             );
         }
         if matches!(self.page, 0 | 2 | 3) {
-            let mut cards = div().flex().gap_3().mb_6();
+            let mut cards = div().flex().when(tight, |d| d.flex_col()).gap_3().mb_6();
             for (n, name) in NETWORKS.iter().enumerate() {
                 let up = self.demo.online[n];
                 let speed = self.demo.network_rate(n);
@@ -220,16 +230,40 @@ impl Render for Dashboard {
                 })),
             );
         } else if self.page != 2 {
-            body = body.child(div().mb_3().text_color(rgb(MUTED)).child(match self.page {
-                3 => "SESSION TOTALS   ·   ↓ Downloaded    ↑ Uploaded",
-                4 => "STRICT ASSIGNMENTS",
-                _ => "ACTIVE APPLICATIONS",
-            }));
-            for (a, name) in APPS.iter().enumerate() {
+            let results = if self.page == 1 {
+                self.matches(cx)
+            } else {
+                (0..APPS.len())
+                    .filter(|&a| self.page != 4 || self.demo.rules[a].is_some())
+                    .collect()
+            };
+            if self.page == 1 {
+                body = body.child(self.toolbar(results.len(), cx));
+            } else {
+                body = body.child(div().mb_3().text_color(rgb(MUTED)).child(match self.page {
+                    3 => "SESSION TOTALS   ·   ↓ Downloaded    ↑ Uploaded",
+                    4 => "STRICT ASSIGNMENTS",
+                    _ => "ACTIVE APPLICATIONS",
+                }));
+            }
+            if results.is_empty() {
+                body = body.child(
+                    div()
+                        .rounded_lg()
+                        .bg(rgb(PANEL))
+                        .p_6()
+                        .text_color(rgb(MUTED))
+                        .child(if self.page == 4 {
+                            "No strict assignments yet."
+                        } else {
+                            "No matching applications. Clear the filters or try another name."
+                        }),
+                );
+            }
+            for a in results {
+                let name = APPS[a];
                 let rule = self.demo.rules[a];
-                if self.page == 4 && rule.is_none() {
-                    continue;
-                }
+                let selected = self.selected == Some(a);
                 let mut row = div()
                     .flex()
                     .items_center()
@@ -237,18 +271,26 @@ impl Render for Dashboard {
                     .p_3()
                     .rounded_md()
                     .mb_1()
-                    .bg(rgb(PANEL))
-                    .hover(|d| d.bg(rgb(0x1e2328)))
+                    .bg(rgb(if selected { 0x173934 } else { PANEL }))
+                    .hover(|d| d.bg(rgb(0x253033)))
                     .child(
                         div()
-                            .w(px(95.))
+                            .id(("details-button", a))
+                            .cursor_pointer()
+                            .hover(|d| d.text_color(rgb(ACCENT)))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.selected = if selected { None } else { Some(a) };
+                                s.editing = None;
+                                cx.notify();
+                            }))
+                            .w(px(105.))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(*name)
+                            .child(format!("{}  ›", name))
                             .when(self.page != 3 && self.demo.route(a).is_none(), |d| {
                                 d.child(div().text_xs().text_color(rgb(0xf87171)).child("Blocked"))
                             }),
                     )
-                    .when(!live, |d| d.child(div().flex_1()));
+                    .when(!live || tight, |d| d.child(div().flex_1()));
                 if self.page == 3 {
                     let mut total = Traffic::default();
                     for sample in self.demo.totals[a] {
@@ -268,7 +310,7 @@ impl Render for Dashboard {
                             cx.notify()
                         })),
                     );
-                    if live {
+                    if live && !tight {
                         let rate = self.demo.rate(a);
                         row = row.child(div().flex_1().min_w(px(88.)).child(graph(
                             &self.demo.apps[a],
@@ -279,6 +321,17 @@ impl Render for Dashboard {
                     }
                 }
                 body = body.child(row);
+                if tight && live {
+                    let rate = self.demo.rate(a);
+                    body = body.child(
+                        div()
+                            .px_3()
+                            .pb_3()
+                            .mb_2()
+                            .child(graph(&self.demo.apps[a], rate, 40.))
+                            .child(values(rate, true)),
+                    );
+                }
                 if self.editing == Some(a) {
                     let mut menu = div().flex().flex_wrap().gap_1().mb_3();
                     for (i, label) in NETWORKS.into_iter().chain(["System default"]).enumerate() {
@@ -303,5 +356,6 @@ impl Render for Dashboard {
             .text_sm()
             .child(nav)
             .child(body)
+            .when_some(self.selected, |d, a| d.child(self.details(a, cx)))
     }
 }
