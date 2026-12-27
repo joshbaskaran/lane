@@ -1,9 +1,13 @@
 //! Real counters have a separate database and consent from the simulation.
 pub mod background;
 mod external;
-use crate::storage::{data_dir, today};
+use crate::storage::{
+    data_dir,
+    private::{self, Access},
+    today,
+};
 use rusqlite::{Connection, params};
-use std::{collections::BTreeMap, fs::File, os::unix::fs::DirBuilderExt, sync::mpsc, thread};
+use std::{collections::BTreeMap, fs::File, sync::mpsc, thread};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -224,19 +228,11 @@ pub struct History {
 
 fn open() -> Result<(File, Connection, Ledger)> {
     let dir = data_dir().ok_or("Missing user data directory")?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
-    let lock = File::options()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(dir.join("usage.lock"))?;
+    let lock = private::lock(&dir, true)?;
     // Background ticks only hold the lock for one short transaction.
     for _ in 0..20 {
         if lock.try_lock().is_ok() {
-            let db = Connection::open(dir.join("usage.sqlite3"))?;
+            let db = private::database(&dir, "usage.sqlite3", Access::Create)?;
             let ledger = Ledger::load(&db, today())?;
             db.execute("UPDATE collection SET epoch=epoch+1 WHERE id=1", [])?;
             return Ok((lock, db, ledger));
@@ -392,13 +388,11 @@ pub struct Recorded {
 }
 
 pub fn recorded_today() -> Result<Vec<Recorded>> {
-    let path = data_dir()
-        .ok_or("Missing user data directory")?
-        .join("usage.sqlite3");
-    if !path.try_exists()? {
+    let dir = data_dir().ok_or("Missing user data directory")?;
+    if !dir.join("usage.sqlite3").try_exists()? {
         return Ok(vec![]);
     }
-    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let db = private::database(&dir, "usage.sqlite3", Access::ReadOnly)?;
     recorded(&db, today())
 }
 fn recorded(db: &Connection, day: i64) -> Result<Vec<Recorded>> {

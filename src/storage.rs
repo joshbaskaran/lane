@@ -1,3 +1,4 @@
+pub(crate) mod private;
 use crate::{
     demo::{APPS, Breakdown, NETWORKS, Policy, Traffic},
     ui::networks::Profile,
@@ -162,12 +163,7 @@ impl Store {
         };
         let start = || -> Result<(Connection, Preferences, Days)> {
             let dir = dir.ok_or("No user data directory")?;
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&dir)?;
-            let db = Connection::open(dir.join("demo.sqlite3"))?;
+            let db = private::database(&dir, "demo.sqlite3", private::Access::Create)?;
             let (prefs, days) = load(&db, today())?;
             Ok((db, prefs, days))
         };

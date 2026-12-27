@@ -39,7 +39,7 @@ impl Recorder {
             *self = Self::default();
             return Ok(());
         }
-        let lock = File::options().write(true).open(dir.join("usage.lock"))?;
+        let lock = private::lock(dir, false)?;
         if let Err(e) = lock.try_lock() {
             *self = Self::default();
             return match e {
@@ -47,8 +47,7 @@ impl Recorder {
                 _ => Err(e.into()),
             };
         }
-        let mut db =
-            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let mut db = private::database(dir, "usage.sqlite3", Access::Existing)?;
         use rusqlite::OptionalExtension;
         let ready = db
             .query_row(
@@ -108,6 +107,7 @@ pub fn start() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::DirBuilderExt;
     #[test]
     fn consent_lock_and_brief_gui_handoffs_do_not_double_count() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("lane-background-{}", std::process::id()));

@@ -1,0 +1,15 @@
+# M11 defensive review
+
+Lane is an experimental desktop router for trusted programs. It is unsuitable as a VPN kill switch or an application sandbox. This review covers the current implementation and regression checks. It is not an independent security certification.
+
+| Boundary | Current controls | Remaining limits |
+| --- | --- | --- |
+| Local data | The GUI creates a user-owned directory with mode 0700. Writable opens restrict database and lock files to 0600, including older files. Lane rejects shared writable directories, linked files and foreign owners. SQLite opens with trusted schema disabled. The usage CLI opens read-only. | Trust the user account and parent directories. Other programs running as the same user can access these files. Backups may outlive retention. |
+| Discovery | The local socket checks peer credentials and protocol version, bounds frames and limits subscribers. No launch or routing request is available through this API. | Same-user clients can see inventory. JSON output can contain local addresses and executable paths. Review before sharing. |
+| Recording | Real recording, background collection and external TCP accounting have separate controls. Socket identifiers and endpoints stay out of SQLite. | Names and usage totals are private data. Process attribution is observational and must never authorize a network change. |
+| Launch | The GUI checks the system executable and asks for confirmation. Launches use private network namespaces, per-link DNS, a guest output filter and pinned uplinks. | Programs retain user file access and some desktop sockets. Delegated work, silent tunnel failures and transitions are outside the leak guarantee. A physical backup can leave a VPN. |
+| Desktop integration | Tray commands navigate or quit. Closing the view releases the history writer. Discovery and the tray use ordinary desktop privileges. | Desktop session peers are trusted. Quitting Lane leaves launches and the optional daemon running. |
+
+See [host recovery](host-recovery.md) before launch tests. For a storage error, close Lane and its daemon, back up the data directory privately, and check ownership and permissions before retrying. Do not run Lane under sudo. Pause recording before clearing history to keep it empty.
+
+Release review requires checking the pinned dependency set, rerunning the isolated routing and accounting tests, documenting any gaps in coverage, and resolving the gates in the [roadmap](roadmap.md). Never include real usage databases, process lists, host addresses or user settings in a release bundle.
