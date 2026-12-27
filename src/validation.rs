@@ -1,6 +1,7 @@
 //! Runs only in the single-threaded CLI process, before starting GPUI or IPC.
 //! No host interface names, targets or commands are accepted.
 mod clients;
+mod resolved;
 mod streams;
 mod transparent;
 use crate::routing::{Decision, Policy};
@@ -282,5 +283,10 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
         out,
         "PASS  Unmarked UDP · app and child switched, blocked and recovered on IPv4 + IPv6"
     )?;
-    streams::run(out)
+    streams::run(out)?;
+    resolved::run()?;
+    writeln!(
+        out,
+        "PASS  systemd-resolved · separate IPC and caches · fresh answers after restart"
+    )
 }

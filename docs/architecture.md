@@ -95,3 +95,9 @@ Two fresh Python clients call glibc getaddrinfo for `lane.test.` in sequence. Ea
 The interpreter runs in isolated mode with an empty environment. OpenSSL generates a one-day test certificate and key in a private temporary directory under /tmp. Normal exit removes the directory. A forced termination can leave that directory behind. Process exit releases the namespace-local listeners. No host trust store, DNS settings or services change.
 
 This exercises glibc's DNS path to a shared test stub within one routing group. The stub is recreated for recovery. Host systemd-resolved IPC, persistent caches, concurrent groups with different policies, browser resolver choices and HTTP/3 remain untested. The routing policy limits upstream reachability by address and does not identify encrypted DNS within arbitrary HTTPS traffic.
+
+### Resolver IPC and cache boundaries
+
+The final resolver check runs two concurrent bubblewrap sandboxes under the disposable lab user namespace. Each gets isolated networking, processes, hostname, IPC and mount trees, read-only /usr and private tmpfs configuration and runtime directories. The embedded fixture verifies the mounts and empty network before configuring one dummy link. It starts the installed systemd-resolved binary directly with namespace-local capabilities and a loopback-only synthetic upstream. No units are installed or started through systemd.
+
+Both groups ask ResolveHostname over Varlink for the same test name with different answers. Each first lookup must reach its own upstream exactly once and the next IPC client must hit the local cache. Killing that child must leave the socket unavailable. Restarting it must obtain a changed answer and then cache it. The timeout and PID namespace limit worker lifetimes. Exiting destroys the mounts and releases the sockets. This validates separate caches by construction. It does not partition a single desktop resolver cache or exercise D-Bus.
