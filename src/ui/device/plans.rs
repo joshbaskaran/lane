@@ -1,6 +1,11 @@
 use super::*;
 use crate::routing::{Decision, Policy};
-use std::{collections::BTreeMap, net::IpAddr, process::Command};
+use std::{
+    collections::BTreeMap,
+    io::{self, BufRead, BufReader},
+    net::IpAddr,
+    process::Command,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Target {
@@ -27,6 +32,7 @@ struct Plan {
 pub(crate) struct Plans {
     drafts: BTreeMap<Identity, Plan>,
     check: Check,
+    report: Report,
     show_details: bool,
 }
 
@@ -35,10 +41,54 @@ enum Check {
     #[default]
     Idle,
     Running,
-    Finished {
-        success: bool,
-        lines: Vec<String>,
-    },
+    Finished(bool),
+}
+
+#[derive(Default)]
+struct Report {
+    passed: Vec<String>,
+    errors: Vec<String>,
+}
+
+impl Report {
+    fn record(&mut self, line: String) {
+        if let Some(detail) = line.strip_prefix("PASS  ") {
+            self.passed.push(detail.to_owned());
+        } else if !line.is_empty() {
+            self.errors.push(line);
+        }
+    }
+
+    fn finish(&mut self, result: io::Result<std::process::ExitStatus>) -> Check {
+        match result {
+            Ok(status) if status.success() && !self.passed.is_empty() && self.errors.is_empty() => {
+                return Check::Finished(true);
+            }
+            Ok(status) if self.errors.is_empty() => {
+                self.errors.push(format!("No complete result ({status})"))
+            }
+            Err(error) => self.errors.push(error.to_string()),
+            _ => {}
+        }
+        Check::Finished(false)
+    }
+}
+
+// Merge both output streams so a verbose failure cannot fill a second pipe.
+fn run_lab(output: async_channel::Sender<String>) -> io::Result<std::process::ExitStatus> {
+    let (reader, writer) = io::pipe()?;
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("validate-routing")
+        .stderr(writer.try_clone()?)
+        .stdout(writer)
+        .spawn()?;
+    let read = BufReader::new(reader).lines().try_for_each(|line| {
+        let _ = output.send_blocking(line?);
+        Ok::<_, io::Error>(())
+    });
+    let status = child.wait()?;
+    read?;
+    Ok(status)
 }
 
 impl Plans {
@@ -79,41 +129,20 @@ impl Plans {
             return;
         }
         self.check = Check::Running;
+        self.report = Report::default();
         cx.notify();
+        let (tx, rx) = async_channel::unbounded();
+        let task = cx.background_executor().spawn(async move { run_lab(tx) });
         cx.spawn(async move |weak, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async {
-                    let result = std::env::current_exe()
-                        .and_then(|exe| Command::new(exe).arg("validate-routing").output());
-                    match result {
-                        Ok(output) => {
-                            let mut lines: Vec<_> = String::from_utf8_lossy(&output.stdout)
-                                .lines()
-                                .map(str::to_owned)
-                                .collect();
-                            if !output.status.success() {
-                                let error = String::from_utf8_lossy(&output.stderr);
-                                lines.push(if error.trim().is_empty() {
-                                    output.status.to_string()
-                                } else {
-                                    error.trim().to_string()
-                                });
-                            }
-                            Check::Finished {
-                                success: output.status.success(),
-                                lines,
-                            }
-                        }
-                        Err(e) => Check::Finished {
-                            success: false,
-                            lines: vec![e.to_string()],
-                        },
-                    }
-                })
-                .await;
+            while let Ok(line) = rx.recv().await {
+                let _ = weak.update(cx, |state, cx| {
+                    state.report.record(line);
+                    cx.notify();
+                });
+            }
+            let result = task.await;
             let _ = weak.update(cx, |state, cx| {
-                state.check = result;
+                state.check = state.report.finish(result);
                 cx.notify()
             });
         })
@@ -348,30 +377,55 @@ impl Device {
 
     pub(super) fn lab(&self, cx: &mut Context<Self>) -> Div {
         let plans = self.plans.read(cx);
-        let (label, color) = match plans.check {
-            Check::Idle => ("Run isolated checks", ACCENT),
-            Check::Running => ("Checking…", MUTED),
-            Check::Finished { success: true, .. } => ("Passed  ·  Run again", ACCENT),
-            Check::Finished { success: false, .. } => ("Incomplete  ·  Retry", 0xfbbf24),
+        let passed = plans.report.passed.len();
+        let (label, color, summary) = match plans.check {
+            Check::Idle => (
+                "Run isolated checks",
+                ACCENT,
+                "Test routing, open connections and DNS in disposable Linux namespaces.".to_owned(),
+            ),
+            Check::Running if passed == 0 => (
+                "Checking…",
+                MUTED,
+                "Setting up isolated networks…".to_owned(),
+            ),
+            Check::Running => (
+                "Checking…",
+                MUTED,
+                format!("{passed} passed  ·  Checking remaining policies…"),
+            ),
+            Check::Finished(true) => (
+                "Run again",
+                ACCENT,
+                format!("All {passed} checks passed  ·  IPv4 and IPv6"),
+            ),
+            Check::Finished(false) => (
+                "Retry",
+                0xfbbf24,
+                format!("Stopped early  ·  {passed} passed"),
+            ),
         };
-        let summary = match &plans.check {
-            Check::Idle => {
-                "Check link switches, address changes and shared DNS over TLS and HTTPS.".to_owned()
-            }
-            Check::Running => "Checking IPv4 and IPv6 on disposable links…".to_owned(),
-            Check::Finished { lines, success } => {
-                let passed = lines
-                    .iter()
-                    .filter(|line| line.starts_with("PASS  "))
-                    .count();
-                let status = if *success {
-                    "Complete"
-                } else {
-                    "Stopped early"
-                };
-                format!("{status}  ·  {passed} checks passed")
-            }
-        };
+        let mut actions = div().flex().gap_2().items_center();
+        if matches!(plans.check, Check::Finished(_)) && passed > 0 {
+            let toggle = if plans.show_details {
+                "Hide checks"
+            } else {
+                "Show checks"
+            };
+            actions = actions.child(control("lab-details", toggle, plans.show_details).on_click(
+                cx.listener(|s, _, _, cx| {
+                    s.plans.update(cx, |state, cx| {
+                        state.show_details = !state.show_details;
+                        cx.notify();
+                    });
+                }),
+            ));
+        }
+        actions = actions.child(
+            control("run-lab", label, false)
+                .text_color(rgb(color))
+                .on_click(cx.listener(|s, _, _, cx| s.plans.update(cx, Plans::run))),
+        );
         let mut card = div()
             .bg(rgb(PANEL))
             .border_1()
@@ -385,58 +439,78 @@ impl Device {
                     .items_center()
                     .justify_between()
                     .child(div().text_lg().child("Isolated routing checks"))
-                    .child(
-                        control("run-lab", label, false)
-                            .text_color(rgb(color))
-                            .on_click(cx.listener(|s, _, _, cx| s.plans.update(cx, Plans::run))),
-                    ),
+                    .child(actions),
             )
-            .child(div().text_color(rgb(MUTED)).mt_2().child(summary))
+            .child(div().text_color(rgb(color)).mt_2().child(summary))
             .child(
                 div()
                     .mt_2()
                     .text_sm()
                     .text_color(rgb(MUTED))
-                    .child("Lab only · No desktop apps are launched or rerouted."),
+                    .child("Lab only · Your apps, DNS settings and routes stay unchanged."),
             );
-        if let Check::Finished { lines, success } = &plans.check {
-            if *success {
-                card = card.child(
-                    div()
-                        .mt_3()
-                        .p_3()
-                        .rounded_md()
-                        .bg(rgb(0x202c30))
-                        .child("What the lab observed")
-                        .child(lab_observation("Same IP", "Open TCP queued data during the outage and delivered it after recovery."))
-                        .child(lab_observation("New IP", "The lab blocked the old source. Reconnecting used the new address."))
-                        .child(lab_observation("DNS", "Local test resolvers stayed separate. The alternate resolver was blocked."))
-                        .child(lab_observation("Encrypted", "Two clients shared a test resolver. DNS over TLS and HTTPS resumed after recovery."))
-                        .child(div().mt_2().text_sm().text_color(rgb(MUTED)).child("Your device’s resolver and apps were not tested.")),
-
-                );
-                let toggle = if plans.show_details {
-                    "Hide individual checks"
-                } else {
-                    "Show individual checks"
-                };
-                card = card.child(control("lab-details", toggle, false).mt_2().on_click(
-                    cx.listener(|s, _, _, cx| {
-                        s.plans.update(cx, |state, cx| {
-                            state.show_details = !state.show_details;
-                            cx.notify();
-                        });
-                        cx.notify();
-                    }),
-                ));
+        for error in &plans.report.errors {
+            card = card.child(
+                div()
+                    .mt_2()
+                    .text_sm()
+                    .text_color(rgb(0xfbbf24))
+                    .child(error.clone()),
+            );
+        }
+        if matches!(plans.check, Check::Running)
+            && let Some(last) = plans.report.passed.last()
+        {
+            card = card.child(
+                div()
+                    .mt_2()
+                    .text_sm()
+                    .text_color(rgb(ACCENT))
+                    .child(format!("✓  {last}")),
+            );
+        }
+        if let Check::Finished(success) = plans.check {
+            if success && !plans.show_details {
+                let mut observations = div().mt_3().p_3().rounded_md().bg(rgb(0x202c30));
+                for (label, detail) in [
+                    (
+                        "Processes",
+                        "Lane detected socket replacement and process exit.",
+                    ),
+                    (
+                        "Routes",
+                        "Strict blocking survived controller loss. Localhost still worked.",
+                    ),
+                    (
+                        "Same IP",
+                        "Queued TCP data arrived when the route returned.",
+                    ),
+                    (
+                        "New IP",
+                        "The old source was blocked. Reconnecting used the new address.",
+                    ),
+                    (
+                        "DNS",
+                        "Separate resolver caches returned fresh answers after restart.",
+                    ),
+                    (
+                        "Encrypted",
+                        "DNS over TLS and HTTPS recovered without plaintext fallback.",
+                    ),
+                ] {
+                    observations = observations.child(lab_observation(label, detail));
+                }
+                card = card.child(observations);
             }
-            if !success || plans.show_details {
-                for line in lines {
-                    let (text, color) = match line.strip_prefix("PASS  ") {
-                        Some(text) => (format!("✓   {text}"), ACCENT),
-                        None => (line.clone(), 0xfbbf24),
-                    };
-                    card = card.child(div().mt_2().text_sm().text_color(rgb(color)).child(text));
+            if plans.show_details {
+                for line in &plans.report.passed {
+                    card = card.child(
+                        div()
+                            .mt_2()
+                            .text_sm()
+                            .text_color(rgb(ACCENT))
+                            .child(format!("✓  {line}")),
+                    );
                 }
             }
         }
@@ -503,6 +577,32 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::{Decision, Identity, Interface, Link, Plan, Plans, Policy, Target, Traffic};
+
+    #[test]
+    fn partial_checks_and_empty_output_cannot_report_success() {
+        use super::{Check, Report};
+        use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
+        let mut report = Report::default();
+        report.record("PASS  IPv4".into());
+        report.record("Lane: missing tool".into());
+        assert_eq!(report.passed, ["IPv4"]);
+        assert_eq!(report.errors, ["Lane: missing tool"]);
+        assert!(matches!(
+            report.finish(Ok(ExitStatus::from_raw(256))),
+            Check::Finished(false)
+        ));
+        let mut empty = Report::default();
+        assert!(matches!(
+            empty.finish(Ok(ExitStatus::from_raw(0))),
+            Check::Finished(false)
+        ));
+        let mut complete = Report::default();
+        complete.record("PASS  IPv6".into());
+        assert!(matches!(
+            complete.finish(Ok(ExitStatus::from_raw(0))),
+            Check::Finished(true)
+        ));
+    }
 
     fn link(name: &str, index: u32, ip: &str) -> Link {
         Link {
