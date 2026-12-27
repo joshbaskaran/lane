@@ -1,6 +1,7 @@
 //! Runs only in the single-threaded CLI process, before starting GPUI or IPC.
 //! No host interface names, targets or commands are accepted.
 mod clients;
+mod launch;
 mod resolved;
 mod streams;
 mod transparent;
@@ -292,6 +293,11 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
         "PASS  Controller loss · strict routing held · localhost and explicit LAN access verified"
     )?;
     streams::run(out)?;
+    launch::run().map_err(|e| fail(format!("Launch policy: {e}")))?;
+    writeln!(
+        out,
+        "PASS  Rootless firewall · private addresses and unlisted DNS blocked on IPv4 + IPv6"
+    )?;
     resolved::run()?;
     writeln!(
         out,

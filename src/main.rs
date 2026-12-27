@@ -4,6 +4,7 @@ mod discovery;
 mod filter;
 mod graph;
 mod ipc;
+mod launch;
 mod routing;
 mod storage;
 mod ui;
@@ -13,6 +14,11 @@ use std::{process::ExitCode, time::Duration};
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [command, rest @ ..] = args.as_slice()
+        && (command == "launch" || command == "__lane_child")
+    {
+        return launch::execute(command == "__lane_child", rest);
+    }
     let live = args == ["--live"];
     if let [arg] = args.as_slice()
         && let Some(

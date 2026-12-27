@@ -9,6 +9,8 @@ pub const HELP: &str =
   status         Check the current user's service
   networks       List service interfaces
   applications   List running application groups from the service
+  launch IFACE [--backup IFACE | --fallback] -- /absolute/program [ARGS...]
+                 Start a new process on one network (experimental)
   validate-routing  Test policy routing in a disposable network namespace";
 
 pub fn run(command: &str) -> ExitCode {

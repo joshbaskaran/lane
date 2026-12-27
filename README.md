@@ -2,9 +2,25 @@
 
 Every app, its own connection.
 
-Lane is a Linux desktop prototype built with Rust and GPUI. **This device** shows real Linux data. The live view supports assignment previews. The demo simulates routing and application traffic. No service or elevated privileges are required.
+Lane is a Linux desktop prototype built with Rust and GPUI. **This device** shows real Linux data. The live view supports assignment previews. The experimental rootless launcher can route a new process through a selected interface. The demo simulates routing and application traffic. No service or elevated privileges are required.
 
 Run `cargo run --locked -- --demo` from a Wayland or X11 desktop with a current stable Rust toolchain, native build tools, pkg-config and Linux graphics development libraries. Launching without arguments also opens the demo.
+
+## Launch on a real network (experimental)
+
+Read [stop and recovery](docs/host-recovery.md) before testing. Use your ordinary desktop account. Substitute your interface names and an absolute executable path.
+
+```sh
+lane launch wlp5s0 -- /usr/bin/curl -I https://example.com/
+lane launch enp6s0 --backup wlp5s0 -- /usr/bin/curl -I https://example.com/
+lane launch enp6s0 --fallback -- /usr/bin/curl -I https://example.com/
+```
+
+Lane selects one network at startup. By default an unavailable primary stops the launch. An explicit backup permits one other interface. Fallback permits a single identifiable system default. A missing DNS configuration or helper stops setup. If the link changes later, close and relaunch the app. Existing instances and sockets stay where they are.
+
+Requires unprivileged user namespaces, TUN, pasta with outbound interface support, nft, Bubblewrap, systemd-resolved with per-link DNS and a recent Linux kernel. Only ordinary TCP and UDP are supported. The private filter blocks common private network ranges and limits conventional DNS to the selected servers. It does not recognize encrypted DNS in general HTTPS traffic. Lane declines links requiring DNSSEC or DNS over TLS. This is experimental routing for trusted programs, not a security sandbox or a verified VPN kill switch.
+
+Wayland, PipeWire and PulseAudio sockets are shared when available. The private runtime hides session D-Bus, portals and X11. Some desktop programs need their own profile or cannot run this way. Do not use an app that forwards startup to an existing instance. No privileged installation is needed.
 
 ## Inspect this device
 
@@ -13,7 +29,7 @@ Run `cargo run --locked -- --live` or choose **This device** in the demo sidebar
 - **Networks** shows link status, IPv4 and IPv6 addresses, default route entries when visible, and receive/transmit speeds based on Linux interface counters. Allow two samples for rates and three for graphs. Each graph holds up to 60 sampling intervals, roughly three minutes. Choose **Show internal** to include loopback and common container interfaces.
 - **Applications** lists accessible running processes for your user, grouped by executable or recognized application scope. Switch to **Installed** for desktop launchers. Search by name, path or application ID and expand a row to see process IDs.
 
-Default route entries do not guarantee internet connectivity or identify the actual route of an application. Traffic crossing a tunnel may also appear on its underlying interface. Discovery is best effort. Launchers, shared interpreters, games, containers and Wine or Proton applications can be grouped incorrectly or appear separately. No live rules are applied.
+Default route entries do not guarantee internet connectivity or identify the actual route of an application. Traffic crossing a tunnel may also appear on its underlying interface. Discovery is best effort. Launchers, shared interpreters, games, containers and Wine or Proton applications can be grouped incorrectly or appear separately. Inspecting the inventory never starts a launch.
 
 ## Preview app assignments and check Linux routing
 
@@ -23,7 +39,7 @@ Open **Routing lab** to review, edit or remove drafts. Network cards link back t
 
 Use **Run isolated checks** in Routing lab or run `cargo run --locked -- validate-routing`. The same fixed test runs regardless of your drafts. Two cooperating processes send to the same destination while Lane assigns their new sockets to links. The lab sends UDP packets on disposable dummy links, checks both address families, changes one client's assignment, tests missing routes and a link outage, and checks recovery. Two additional stock Bash processes run in separate network namespaces and exercise ordinary UDP without socket handoff or marks. A separate test keeps TCP and UDP sockets open across two virtual Ethernet paths and checks what arrives during an outage and after recovery. The address-change test checks which source reaches a synthetic DNS server and whether a second resolver is blocked. Two glibc clients share a temporary local DNS stub. The lab verifies encrypted upstream queries over DNS over TLS (DoT) and DNS over HTTPS (DoH), including outage and recovery. Lane does not launch your apps, consult your DNS service or connect to the internet.
 
-Run as an ordinary user. This requires Linux user and network namespaces, IPv6, dummy and virtual Ethernet links and `ip`, `setpriv` and `bash` with network redirections under `/usr/bin`. The shared resolver check also uses glibc, `/usr/bin/python3` (3.12+ with SSL and `os.setns`) and `/usr/bin/openssl` to create a short-lived test certificate. The running socket check requires pidfd_getfd permission for Lane’s own Bash children. The private resolver IPC test requires bubblewrap, GNU timeout and a Varlink-capable systemd-resolved at `/usr/lib/systemd/systemd-resolved`. These helpers are only needed for the lab. On a restricted system Lane reports the failed stage. The [architecture notes](docs/architecture.md) describe isolation and remaining coverage gaps.
+Run as an ordinary user. This requires Linux user and network namespaces, IPv6, dummy and virtual Ethernet links, nftables and `ip`, `setpriv` and `bash` with network redirections under `/usr/bin`. The shared resolver check also uses glibc, `/usr/bin/python3` (3.12+ with SSL and `os.setns`) and `/usr/bin/openssl` to create a short-lived test certificate. The running socket check requires pidfd_getfd permission for Lane’s own Bash children. The private resolver IPC test requires bubblewrap, GNU timeout and a Varlink-capable systemd-resolved at `/usr/lib/systemd/systemd-resolved`. These helpers are only needed for the lab. On a restricted system Lane reports the failed stage. The [architecture notes](docs/architecture.md) describe isolation and remaining coverage gaps.
 
 ## Optional discovery service
 

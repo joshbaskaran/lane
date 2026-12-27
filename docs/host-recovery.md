@@ -1,0 +1,19 @@
+# Workstation testing and recovery
+
+Start with a single disposable application. Keep the discovery service unprivileged and leave existing applications open. Record the active interfaces and default routes before testing. Never bring a host link down to simulate loss. Use the isolated validator for that scenario.
+
+## Stop an application test
+
+1. Close the test application or interrupt its foreground command with Ctrl+C. Stop only the launch you started. Do not kill all processes by name.
+2. If it stops responding, identify the exact launch in the process tree and terminate that launch. Confirm the application and its private networking helpers exited before reopening it normally.
+3. Check `ip -brief link`, `ip -4 route show default` and `ip -6 route show default` against the baseline. Verify that unrelated applications still have their previous connectivity. If they differ, pause testing and investigate. Do not flush routing tables, firewall state or DNS caches.
+
+## Scope
+
+The first test must not install a service, change host forwarding, modify host routes or firewall rules, or replace resolver files. Any future persistent backend needs its own tested, resource-specific rollback and uninstall procedure before installation. Stopping the read-only discovery service is never a routing recovery step.
+
+## Rootless backend
+
+The foreground command becomes a pasta process. Its helper and application share the foreground process group unless the program starts its own session. If Ctrl+C is ineffective, use a separate terminal to inspect `ps -eo pid,pgid,comm`. Only after confirming the group contains exclusively this launch, use `kill -TERM -- -<PGID>` with its actual numeric group ID. Never target the desktop session or shell group. Check again for any remaining application processes. A single-instance application may have handed work to an unrelated instance. Close it normally if necessary.
+
+The interface, nft table and resolver mounts live inside the launch namespaces and disappear when their last holders exit. There is no root service to uninstall. The application retains ordinary user file access, so any application settings or files it created persist. For normal network access, reopen the program outside Lane.
