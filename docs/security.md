@@ -13,3 +13,9 @@ Lane is an experimental desktop router for trusted programs. It is unsuitable as
 See [host recovery](host-recovery.md) before launch tests. For a storage error, close Lane and its daemon, back up the data directory privately, and check ownership and permissions before retrying. Do not run Lane under sudo. Pause recording before clearing history to keep it empty.
 
 Release review requires checking the pinned dependency set, rerunning the isolated routing and accounting tests, documenting any gaps in coverage, and resolving the gates in the [roadmap](roadmap.md). Never include real usage databases, process lists, host addresses or user settings in a release bundle.
+
+## Personal alpha diagnostics
+
+Diagnostics has independent consent. The rolling SQLite journal uses the same private file policy as usage history. It stores UTC seconds, event categories, executable basenames and link names. It never ingests stdout, stderr, argument lists or traffic contents. A database trigger bounds the journal to 500 rows. Dropping a log entry is preferable to failing a launch.
+
+The JSON export uses a closed set of event categories and report-local aliases. It includes relative timing, version, architecture and static setup checks. Timing and event patterns can still be sensitive. The GUI creates owner-only files without overwriting an existing report. Exports are independent of journal deletion and uninstallation. CLI output redirection uses the shell's permissions.

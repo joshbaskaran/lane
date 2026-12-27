@@ -28,6 +28,7 @@ with tempfile.TemporaryDirectory() as directory:
     run('usage', '--invalid', expected=2)
     assert json.loads(run('usage', '--json')) == []
     folder = Path(directory) / 'lane'
+    assert json.loads(run('diagnostics', '--json'))['events'] == []
     assert not folder.exists()
     folder.mkdir(mode=0o700)
     database = folder / 'usage.sqlite3'
@@ -46,4 +47,9 @@ with tempfile.TemporaryDirectory() as directory:
     assert 'old' not in run('usage')
     assert database.read_bytes() == before
     assert list(folder.iterdir()) == [database]
+    assert 'Diagnostics on' in run('diagnostics', 'on')
+    assert 'Diagnostics off' in run('diagnostics', 'off')
+    assert '0 events' in run('diagnostics', 'clear')
+    assert (folder / 'diagnostics.sqlite3').stat().st_mode & 0o777 == 0o600
+    run('diagnostics', 'bad', expected=2)
     print('PASS  CLI version, help, argument validation and read-only UTC usage')

@@ -15,3 +15,7 @@ Only launch trusted, closed native applications. Private networking cannot conta
 Use a trusted local build only. From this extracted directory run `python3 -IS manage.py install`. This installs the executable in `~/.local/bin` and a desktop launcher. Choose `python3 -IS manage.py autostart-on` to start the tray at login and `autostart-off` to disable it. Run `python3 -IS manage.py update` from a new trusted preview, then quit and reopen Lane. Updates never download code. The version check executes the supplied binary.
 
 Quit Lane before `python3 -IS manage.py uninstall`. This removes the managed files, including login startup, and preserves local data. The manager refuses conflicting or edited files. Keep the same HOME and XDG directories for all operations. An existing Cargo installation and any independently installed user service remain separate. Use the absolute installed path if another Lane appears earlier on PATH.
+
+## Capture an edge case
+
+In This device → Troubleshoot, enable logging, reproduce the issue, pause logging and export redacted JSON. The private rolling log stores 500 events including local times, interface names and executable basenames. The report replaces names with numbers and uses relative times. Review it before sharing. Nothing is uploaded. Clear log leaves exported files and recording preferences unchanged. Use `./lane diagnostics --json` to print the same report in a terminal.

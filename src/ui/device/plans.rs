@@ -146,6 +146,16 @@ impl Plans {
             let result = task.await;
             let _ = weak.update(cx, |state, cx| {
                 state.check = state.report.finish(result);
+                use crate::diagnostics::{Kind, record};
+                record(
+                    if matches!(state.check, Check::Finished(true)) {
+                        Kind::LabPassed
+                    } else {
+                        Kind::LabFailed
+                    },
+                    None,
+                    None,
+                );
                 cx.notify()
             });
         })

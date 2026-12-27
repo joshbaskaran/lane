@@ -144,12 +144,16 @@ fn monitor(
     plan: &Plan,
     events: &async_channel::Sender<Session>,
 ) -> io::Result<String> {
-    supervise(checked_launch(key, plan)?, events)
+    let Identity::Executable(path) = key else {
+        return Err(invalid("Expected a native executable"));
+    };
+    supervise(checked_launch(key, plan)?, events, Some(path))
 }
 
 fn supervise(
     mut launch: crate::launch::Prepared,
     events: &async_channel::Sender<Session>,
+    program: Option<&Path>,
 ) -> io::Result<String> {
     let (stop, requests) = mpsc::channel();
     let (reports, writer) = UnixDatagram::pair()?;
@@ -208,6 +212,13 @@ fn supervise(
             Ok(()) => {
                 // Only this worker reaps the child. Its group ID cannot be recycled here.
                 kill_process_group(Pid::from_child(&child), Signal::TERM)?;
+                if program.is_some() {
+                    crate::diagnostics::record(
+                        crate::diagnostics::Kind::StopRequested,
+                        program,
+                        None,
+                    );
+                }
                 child.wait()?;
                 return Ok("Session stopped".into());
             }
@@ -528,7 +539,7 @@ mod tests {
                 backup: None,
             },
         };
-        let worker = std::thread::spawn(move || super::supervise(launch, &events));
+        let worker = std::thread::spawn(move || super::supervise(launch, &events, None));
         let Session::Active {
             stop, attachment, ..
         } = updates.recv_blocking().unwrap()

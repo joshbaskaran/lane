@@ -141,8 +141,18 @@ pub(crate) fn prepare(args: &[OsString]) -> io::Result<Prepared> {
     if !path.is_absolute() || !path.is_file() || path.metadata()?.mode() & 0o111 == 0 {
         return Err(fail("Choose an absolute path to an executable file"));
     }
-    let links = discover()?;
-    let link = select(links.iter(), primary, policy)?;
+    use crate::diagnostics::{Kind, record};
+    let request = match policy {
+        Policy::Strict => Kind::StrictRequested,
+        Policy::Backup(_) => Kind::BackupRequested,
+        Policy::Fallback => Kind::FallbackRequested,
+    };
+    record(request, Some(path), Some(primary));
+    let links =
+        discover().inspect_err(|_| record(Kind::LaunchFailed, Some(path), Some(primary)))?;
+    let link = select(links.iter(), primary, policy).inspect_err(|_| {
+        record(Kind::LaunchFailed, Some(path), Some(primary));
+    })?;
     let interface = name(OsStr::new(&link.name))?;
     let selection = policy::Selection::capture(&links, primary, policy, link);
     let mut command = Command::new(std::env::current_exe()?);
@@ -158,6 +168,7 @@ pub(crate) fn prepare(args: &[OsString]) -> io::Result<Prepared> {
         "LOGNAME",
         "LANG",
         "TERM",
+        "XDG_DATA_HOME",
         "XDG_RUNTIME_DIR",
         "WAYLAND_DISPLAY",
         "XDG_CURRENT_DESKTOP",

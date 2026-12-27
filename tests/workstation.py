@@ -41,6 +41,7 @@ esac
             '--gid', str(os.getgid()), '--unshare-net', '--unshare-pid',
             '--die-with-parent', '--cap-add', 'CAP_NET_ADMIN',
             '--ro-bind', '/', '/', '--proc', '/proc', '--dev-bind', '/dev', '/dev',
+            '--setenv', 'XDG_DATA_HOME', '/run/test-data',
             '--tmpfs', '/run', '--ro-bind', '/etc/resolv.conf', os.path.realpath('/etc/resolv.conf'), '--dev-bind', fake, '/usr/bin/resolvectl',
             '--', '/usr/bin/python3', '-IS', __file__, str(os.stat('/proc/self/ns/net').st_ino),
         ], check=True,timeout=40)
@@ -122,6 +123,8 @@ table ip lane_test {
     }
 }
 """)
+    diagnostics = [ROOT / 'target/debug/lane', 'diagnostics']
+    subprocess.run([*diagnostics, 'on'], check=True)
     clients = []
     try:
         clients.append(launch('ethernet', '--backup', 'wifi'))
@@ -163,6 +166,16 @@ table ip lane_test {
         time.sleep(1)
         expect(clients[-1], 'blocked')
         expect(primary, ETH)
+        report = subprocess.check_output([*diagnostics, '--json'], text=True)
+        events = [item['event'] for item in json.loads(report)['events']]
+        if not {'strict_requested', 'backup_requested'} <= set(events):
+            raise RuntimeError('Launch policies missing from report')
+        sequence = iter(events)
+        if not all(kind in sequence for kind in ['primary', 'blocked', 'backup', 'restored']):
+            raise RuntimeError(f'Missing failover transitions {events}')
+        if any(value in report for value in ['ethernet', 'wifi', 'python3', '203.0.113.5']):
+            raise RuntimeError('Report contained launch details')
+        print('PASS  redacted diagnostics preserve failover order')
         print('PASS  strict VPN deletion and replacement')
         print('PASS  simultaneous launches, automatic backup, strict block and recovery')
     finally:

@@ -79,6 +79,7 @@ impl ksni::Tray for Item {
             entry("Routing lab", Action::Show(2)),
             entry("Usage", Action::Show(3)),
             entry("Setup", Action::Show(4)),
+            entry("Troubleshoot", Action::Show(5)),
             ksni::MenuItem::Separator,
             entry("Quit Lane", Action::Quit),
         ]
@@ -180,7 +181,7 @@ mod tests {
                 (button.activate)(&mut item, None);
             }
         }
-        for i in 0..5 {
+        for i in 0..6 {
             assert_eq!(rx.try_recv(), Ok(Action::Show(i)));
         }
         assert_eq!(rx.try_recv(), Ok(Action::Quit));

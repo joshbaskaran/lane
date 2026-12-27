@@ -4,6 +4,7 @@ use super::{
     policy::{Pin, Selection},
     *,
 };
+use crate::diagnostics::{Kind, record};
 use std::{
     fs,
     process::{Child, Stdio},
@@ -93,6 +94,7 @@ fn attach(guest: &Worker, link: &Interface, alias: IpAddr, server: IpAddr) -> io
 fn start_guest(program: &OsStr, tail: &[OsString], alias: IpAddr) -> io::Result<Worker> {
     let parent = network_id()?;
     let mut cmd = Command::new("/usr/bin/unshare");
+    cmd.env_remove("XDG_DATA_HOME");
     cmd.args(["--map-root-user", "--net", "--"])
         .arg(std::env::current_exe()?)
         .arg("__lane_child")
@@ -155,11 +157,30 @@ pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
     }
     let policy: Selection =
         serde_json::from_str(raw.to_str().unwrap_or("")).map_err(io::Error::other)?;
-    let links = discover()?;
-    let link = policy
-        .choose(&links)
-        .ok_or_else(|| fail("Network unavailable before launch"))?;
-    let server = dns_servers(link)?[0];
+    let event = |kind, link: Option<&str>| record(kind, Some(Path::new(program)), link);
+    event(
+        Kind::Starting,
+        policy.primary.as_ref().map(|p| p.name.as_str()),
+    );
+    let links = discover().inspect_err(|_| event(Kind::LaunchFailed, None))?;
+    let link = policy.choose(&links).ok_or_else(|| {
+        event(Kind::LaunchFailed, None);
+        fail("Network unavailable before launch")
+    })?;
+    let attached = |link: &Interface, restored: bool| {
+        let kind = if policy.primary.as_ref().is_some_and(|pin| pin.matches(link)) {
+            if restored {
+                Kind::Restored
+            } else {
+                Kind::Primary
+            }
+        } else {
+            Kind::Backup
+        };
+        event(kind, Some(&link.name));
+    };
+    let server =
+        dns_servers(link).inspect_err(|_| event(Kind::DnsUnavailable, Some(&link.name)))?[0];
     // Keep the guest resolver file immutable. Every new forwarder maps the
     // same documentation address to the new link's own resolver.
     let alias = if server.is_ipv4() {
@@ -169,14 +190,28 @@ pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
     }
     .parse::<IpAddr>()
     .map_err(io::Error::other)?;
-    let mut guest = start_guest(program, tail, alias)?;
-    let mut current = Some(attach(&guest, link, alias, server)?);
+    let mut guest =
+        start_guest(program, tail, alias).inspect_err(|_| event(Kind::LaunchFailed, None))?;
+    let mut current = Some(
+        attach(&guest, link, alias, server)
+            .inspect_err(|_| event(Kind::ForwarderFailed, Some(&link.name)))?,
+    );
+    attached(link, false);
+    let mut last_failure = None;
     let mut epoch = 0;
     report(&guest, current.as_ref(), epoch);
     eprintln!("Lane: attached to {}", link.name);
     loop {
         thread::sleep(POLL);
         if let Some(status) = guest.0.try_wait()? {
+            event(
+                if status.success() {
+                    Kind::Exited
+                } else {
+                    Kind::AppFailed
+                },
+                None,
+            );
             return Ok(ExitCode::from(status.code().unwrap_or(1) as u8));
         }
         let links = discover().unwrap_or_default();
@@ -189,7 +224,10 @@ pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
             report(&guest, current.as_ref(), epoch);
             continue;
         }
-        if current.take().is_some() {
+        if let Some(previous) = current.take() {
+            let name = previous.pin.name;
+            drop(previous.worker);
+            event(Kind::Blocked, Some(&name));
             epoch += 1;
             report(&guest, None, epoch);
             eprintln!("Lane: blocked · uplink lost or changed");
@@ -197,20 +235,29 @@ pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
         let Some(link) = next else {
             continue;
         };
+        let mut reason = Kind::DnsUnavailable;
         let result = dns_servers(link).and_then(|servers| {
             let server = servers
                 .into_iter()
                 .find(|s| s.is_ipv4() == alias.is_ipv4())
                 .ok_or_else(|| fail("No compatible DNS server"))?;
+            reason = Kind::ForwarderFailed;
             attach(&guest, link, alias, server)
         });
         match result {
             Ok(active) => {
                 current = Some(active);
+                last_failure = None;
+                attached(link, true);
                 report(&guest, current.as_ref(), epoch);
                 eprintln!("Lane: attached to {}", link.name);
             }
             Err(e) => {
+                let failure = (reason, link.name.clone());
+                if last_failure.as_ref() != Some(&failure) {
+                    event(reason, Some(&link.name));
+                    last_failure = Some(failure);
+                }
                 eprintln!("Lane: blocked · {e}");
                 thread::sleep(Duration::from_secs(2));
             }

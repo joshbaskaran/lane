@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-fn directory(dir: &Path, create: bool) -> Result<()> {
+pub(crate) fn directory(dir: &Path, create: bool) -> Result<()> {
     if create {
         fs::DirBuilder::new()
             .recursive(true)

@@ -129,3 +129,21 @@ See the [defensive review](docs/security.md) and [preview checklist](docs/releas
 ## Personal alpha setup
 
 Build a [local preview](docs/release.md), extract it, then follow the [installer guide](packaging/preview.md#manage-a-personal-installation). From a checkout you can also run `python3 -IS packaging/manage.py install --binary target/release/lane` after a locked release build. Use `update` with the same option for subsequent builds. Login startup is off by default. Run `python3 -IS packaging/manage.py autostart-on` or `autostart-off` to change it. Uninstall with `python3 -IS packaging/manage.py uninstall`. The manager does not start services or enable recording.
+
+### Capture an edge case
+
+Open **This device → Troubleshoot** or select Troubleshoot from the tray. Choose **Enable logging** before reproducing an issue. The timeline shows local UTC events with executable basenames and network names. Use **Issues only** for failures and suggested checks. Refresh updates the timeline and launch prerequisites. Logging is separate from Usage recording and starts off.
+
+Choose **Pause logging**, then **Export redacted JSON**. Lane saves a new private report under `$XDG_DATA_HOME/lane` (normally `~/.local/share/lane`) and shows its path. Review it before sharing. The report includes the Lane version, architecture, prerequisite availability, event categories, relative timing and numbered app and interface aliases. It excludes absolute timestamps, actual app and interface names, arguments, addresses, payloads and raw errors. Activity patterns may still be identifiable. Nothing is uploaded.
+
+The same controls work in a terminal.
+
+```sh
+lane diagnostics on
+lane diagnostics
+lane diagnostics off
+lane diagnostics --json
+lane diagnostics clear
+```
+
+The private `diagnostics.sqlite3` journal retains the most recent 500 events across sessions. Clearing removes the journal entries without changing consent or deleting previously exported files. CLI JSON goes to standard output. Never share the raw database. Events are best effort. A busy database, an abrupt exit or an older running supervisor can leave gaps. Network attachment alone cannot establish connectivity or VPN protection.

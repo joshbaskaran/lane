@@ -73,3 +73,9 @@ Run `cargo run --locked -- doctor` and `cargo run --locked -- usage --json`. Wit
 ## M11 verification
 
 See [local evaluation builds](release.md) and the [defensive review](security.md). Use `python3 -IS tests/cli.py` after building and `cargo test --locked history_workload -- --ignored --nocapture` for the synthetic workload. Recording settings now expand from the Usage toolbar. The private evaluation archive and checksum live under target/preview. No remote CI runs or publication are implied by a local build.
+
+## M12 verification
+
+Use `python3 -IS tests/install.py` after building or `packaging/preview.sh` to verify the unpacked installer. Both use temporary homes. Do not start a second installation over an existing manual or Cargo installation. The installer manages no user service. Login startup uses an optional XDG autostart entry for tray mode.
+
+The Troubleshoot tab and `lane diagnostics` share a bounded SQLite journal. The supervisor records policy selection, link changes, DNS and helper failures, and observed exits. Discovery and lab events come from the live UI. The workstation fixture uses a disposable data directory to verify policy events, failover order and report redaction. Always keep real diagnostics off unless the desktop user opts in.

@@ -1,7 +1,9 @@
 mod plans;
 mod setup;
+mod troubleshoot;
 mod usage;
 use super::*;
+use crate::diagnostics::{self, Kind};
 use crate::discovery::{
     applications::{Application, Identity},
     networks::Interface,
@@ -53,6 +55,7 @@ pub struct Device {
     tab: usize,
     tray: bool,
     checks: Vec<crate::setup::Check>,
+    journal: troubleshoot::Journal,
     usage: usage::Usage,
     installed: bool,
     internal: bool,
@@ -110,6 +113,7 @@ impl Device {
                 Err(e) => format!("Cannot start discovery. {e}"),
             };
             let _ = weak.update(cx, |view, cx| {
+                diagnostics::record(Kind::DiscoveryStopped, None, None);
                 view.feed_error = Some(error);
                 cx.notify()
             });
@@ -122,6 +126,7 @@ impl Device {
             tab: 0,
             tray: false,
             checks: crate::setup::checks(),
+            journal: Default::default(),
             usage: usage::Usage::new(),
             installed: false,
             internal: false,
@@ -142,6 +147,9 @@ impl Device {
         self.tray = tab.is_some();
         if let Some(tab) = tab {
             self.tab = tab;
+            if tab == 5 {
+                self.journal.refresh();
+            }
         }
         cx.notify();
     }
@@ -153,9 +161,21 @@ impl Device {
             != Some(std::mem::discriminant(&update.source))
         {
             self.usage.history.reset();
+            diagnostics::record(
+                if matches!(update.source, Source::Service { .. }) {
+                    Kind::ServiceOnline
+                } else {
+                    Kind::DirectDiscovery
+                },
+                None,
+                None,
+            );
             self.updates = 0;
             self.links.clear();
             self.sampled = None;
+        }
+        if self.tab == 5 {
+            self.journal.refresh();
         }
         self.updates += 1;
         self.source = Some(update.source);
@@ -517,9 +537,16 @@ impl Render for Device {
         let mut tabs = div().flex().flex_wrap().items_center().gap_2().my_4();
         let alerts = self.usage.history.warnings();
         let active = self.plans.read(cx).active_count();
-        for (i, label) in ["Networks", "Applications", "Routing lab", "Usage", "Setup"]
-            .into_iter()
-            .enumerate()
+        for (i, label) in [
+            "Networks",
+            "Applications",
+            "Routing lab",
+            "Usage",
+            "Setup",
+            "Troubleshoot",
+        ]
+        .into_iter()
+        .enumerate()
         {
             let title = if i == 2 && active > 0 {
                 format!("Routing lab  ·  {active} active")
@@ -529,6 +556,9 @@ impl Render for Device {
             tabs = tabs.child(control(("device-tab", i), title, self.tab == i).on_click(
                 cx.listener(move |s, _, _, cx| {
                     s.tab = i;
+                    if i == 5 {
+                        s.journal.refresh();
+                    }
                     cx.notify()
                 }),
             ));
@@ -648,7 +678,9 @@ impl Render for Device {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(if self.tab == 4 {
+                    .child(if self.tab == 5 {
+                        self.troubleshoot(cx)
+                    } else if self.tab == 4 {
                         self.setup_panel(cx)
                     } else if self.tab == 3 {
                         self.usage_panel(cx)

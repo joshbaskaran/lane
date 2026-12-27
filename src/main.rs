@@ -1,5 +1,6 @@
 mod cli;
 mod demo;
+mod diagnostics;
 mod discovery;
 mod filter;
 mod graph;
@@ -21,6 +22,20 @@ fn main() -> ExitCode {
         && (command == "launch" || command == "__lane_child" || command == "__lane_watch")
     {
         return launch::execute(command, rest);
+    }
+    if let [cmd, tail @ ..] = args.as_slice()
+        && cmd == "diagnostics"
+        && (tail.is_empty()
+            || (tail.len() == 1
+                && matches!(tail[0].to_str(), Some("on" | "off" | "clear" | "--json"))))
+    {
+        return match diagnostics::cli(tail.first().and_then(|a| a.to_str())) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("Lane diagnostics: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let tray_mode = args == ["--tray"];
     let live = args == ["--live"] || tray_mode;
