@@ -1,6 +1,7 @@
 //! Runs only in the single-threaded CLI process, before starting GPUI or IPC.
 //! No host interface names, targets or commands are accepted.
 mod clients;
+mod failover;
 mod launch;
 mod resolved;
 mod streams;
@@ -297,6 +298,11 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
     writeln!(
         out,
         "PASS  Rootless firewall · private addresses and unlisted DNS blocked on IPv4 + IPv6"
+    )?;
+    failover::run().map_err(|e| fail(format!("Dual uplink and WireGuard test: {e}")))?;
+    writeln!(
+        out,
+        "PASS  Two synthetic uplinks · named backup and return · WireGuard replacement rejected"
     )?;
     resolved::run()?;
     writeln!(

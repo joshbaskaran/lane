@@ -61,7 +61,9 @@ fn inspect(name: &str, flags: Flags) -> Interface {
         .map(|(rx, tx)| [rx, tx]);
     Interface {
         name: name.to_string(),
-        index: number(&path, "ifindex"),
+        index: nix::net::if_::if_nametoindex(name)
+            .ok()
+            .or_else(|| number(&path, "ifindex")),
         kind: kind.into(),
         internal: loopback
             || name.starts_with("veth")

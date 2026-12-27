@@ -1,5 +1,6 @@
 //! Rootless launch. The discovery daemon never receives a command or argv.
 pub(crate) mod child;
+pub(crate) mod policy;
 use crate::{
     discovery::networks::{Interface, discover},
     routing::{Decision, Policy},
