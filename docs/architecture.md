@@ -37,3 +37,11 @@ Each connection starts with one request. Messages use a four-byte big-endian len
 At most 16 connections are served concurrently. The scanner sleeps when idle and shares each encoded snapshot across subscribers. Each client has a single pending slot, so slow readers can miss samples without blocking other windows. Reads and writes have eight-second socket timeouts. The GUI uses a dedicated reader thread and a bounded async-channel so GPUI never waits on socket I/O. It falls back to direct discovery on error and retries on the next scan. The UI discards rate baselines when changing sources because elapsed times use different monotonic origins.
 
 Application and network discovery failures travel independently. Executable identities preserve Linux filename bytes. Snapshots include current-user application IDs, paths, process IDs, link addresses and interface counters. The service never opens the demo database or applies assignments.
+
+## Isolated routing validation
+
+Run `cargo run --locked -- validate-routing` as an ordinary Linux user with iproute2 at `/usr/bin/ip`, unprivileged user and network namespaces, dummy links and IPv6 support. Lane uses the nix sched feature to unshare both namespaces before any network configuration, verifies the namespace changed and checks that only loopback exists. Unsupported environments stop with an error. No host links or user-selected endpoints are accepted.
+
+The test creates two disconnected dummy links. Four cooperating UDP clients set socket marks that select policy rules. Strict and priority rules terminate with unreachable after exhausting their tables. Fallback permits the main table. The test compares source addresses and transmit counters with the shared policy model, exercises per-client reassignment and rollback, removes IPv6 routes, drops a link and restores it. The namespace and routes disappear on process exit, including early failures. Interrupting the check requires no host route cleanup.
+
+This validates new marked sockets only. Production needs trusted process attribution, existing socket handling, TCP, DNS, LAN and localhost checks, failure recovery and explicit authorization before host enforcement.

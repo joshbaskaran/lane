@@ -1,19 +1,21 @@
 use crate::ipc;
 use std::{io, process::ExitCode};
 
-pub const HELP: &str = "Usage: lane [--demo | --live | daemon | status | networks | applications]
+pub const HELP: &str =
+    "Usage: lane [--demo | --live | daemon | status | networks | applications | validate-routing]
   --demo         Simulate routing and usage (default)
   --live         Inspect local networks and applications (read-only)
   daemon         Run the read-only discovery service in the foreground
   status         Check the current user's service
   networks       List service interfaces
-  applications   List running application groups from the service";
+  applications   List running application groups from the service
+  validate-routing  Test policy routing in a disposable network namespace";
 
 pub fn run(command: &str) -> ExitCode {
     match execute(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            if command == "daemon" {
+            if matches!(command, "daemon" | "validate-routing") {
                 eprintln!("Lane: {e}");
             } else {
                 eprintln!(
@@ -32,6 +34,7 @@ fn execute(command: &str) -> io::Result<()> {
     }
     let mut out = io::stdout().lock();
     match command {
+        "validate-routing" => crate::validation::run(&mut out),
         "status" => {
             let status = ipc::status()?;
             writeln!(

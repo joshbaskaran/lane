@@ -4,8 +4,10 @@ mod discovery;
 mod filter;
 mod graph;
 mod ipc;
+mod routing;
 mod storage;
 mod ui;
+mod validation;
 use gpui::{prelude::*, *};
 use std::{process::ExitCode, time::Duration};
 
@@ -13,7 +15,9 @@ fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let live = args == ["--live"];
     if let [arg] = args.as_slice()
-        && let Some(command @ ("daemon" | "status" | "networks" | "applications")) = arg.to_str()
+        && let Some(
+            command @ ("daemon" | "status" | "networks" | "applications" | "validate-routing"),
+        ) = arg.to_str()
     {
         return cli::run(command);
     }

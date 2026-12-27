@@ -18,13 +18,8 @@ pub type History = [Traffic; WINDOW];
 
 pub type Breakdown = [[Traffic; NETWORKS.len()]; APPS.len()];
 
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Policy {
-    #[default]
-    Strict,
-    Fallback,
-    Backup(usize),
-}
+use crate::routing::Decision;
+pub use crate::routing::Policy;
 
 pub struct Demo {
     pub policies: [Policy; 5],
@@ -70,14 +65,13 @@ impl Demo {
 
 impl Demo {
     pub fn route(&self, app: usize) -> Option<usize> {
-        match self.rules[app] {
-            Some(i) if self.online[i] => Some(i),
-            Some(_) => match self.policies[app] {
-                Policy::Strict => None,
-                Policy::Fallback => self.online.iter().position(|up| *up),
-                Policy::Backup(i) => self.online[i].then_some(i),
-            },
-            None => self.online.iter().position(|up| *up),
+        let decision = self.rules[app].map_or(Decision::System, |n| {
+            self.policies[app].resolve(&n, |i| self.online[*i])
+        });
+        match decision {
+            Decision::Route(n) => Some(n),
+            Decision::System => self.online.iter().position(|up| *up),
+            Decision::Block => None,
         }
     }
     pub fn assign(&mut self, a: usize, choice: Option<usize>) {
