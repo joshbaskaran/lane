@@ -283,6 +283,10 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
         out,
         "PASS  Unmarked UDP · app and child switched, blocked and recovered on IPv4 + IPv6"
     )?;
+    writeln!(
+        out,
+        "PASS  Running clients · persistent UDP identified · replacement and exit detected"
+    )?;
     streams::run(out)?;
     resolved::run()?;
     writeln!(

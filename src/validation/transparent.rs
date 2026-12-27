@@ -1,4 +1,5 @@
 //! Classification by launch namespace. Only entered from the disposable lab.
+mod running;
 use super::{LINKS, Lab, fail, sent};
 use nix::sched::{CloneFlags, setns, unshare};
 use std::{
@@ -65,7 +66,6 @@ impl Launch {
     }
 
     fn probe(&mut self, family: &str, expected: Option<usize>, descendant: bool) -> io::Result<()> {
-        setns(&self.net, CloneFlags::CLONE_NEWNET)?;
         let target = if family == "-4" {
             "203.0.113.1"
         } else {
@@ -77,7 +77,10 @@ impl Launch {
         } else {
             send
         };
-        let before = counters()?;
+        self.verify_send(&send, expected)
+    }
+
+    fn command(&mut self, send: &str) -> io::Result<u8> {
         let input = self
             .process
             .stdin
@@ -90,10 +93,17 @@ impl Launch {
             .as_mut()
             .ok_or_else(|| fail("Missing client output"))?
             .read_exact(&mut reply)?;
+        Ok(reply[0])
+    }
+
+    fn verify_send(&mut self, send: &str, expected: Option<usize>) -> io::Result<()> {
+        setns(&self.net, CloneFlags::CLONE_NEWNET)?;
+        let before = counters()?;
+        let reply = self.command(send)?;
         let after = counters()?;
-        if !matches_probe(expected, reply[0], before, after) {
+        if !matches_probe(expected, reply, before, after) {
             return Err(fail(format!(
-                "{family} expected link {expected:?}, client response {reply:?}, TX {before:?} → {after:?}"
+                "{send} expected link {expected:?}, client response {reply:?}, TX {before:?} → {after:?}"
             )));
         }
         Ok(())
@@ -128,7 +138,7 @@ pub(super) fn run() -> io::Result<()> {
             selected.probe(other, Some(0), false)?;
         }
     }
-    Ok(())
+    running::check(&mut selected, &mut peer).map_err(|e| fail(format!("Running socket check: {e}")))
 }
 
 #[test]

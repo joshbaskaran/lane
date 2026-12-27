@@ -3105,6 +3105,7 @@ dependencies = [
  "gpui_platform",
  "nix",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
 ]
