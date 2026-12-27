@@ -285,7 +285,7 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
     )?;
     writeln!(
         out,
-        "PASS  Running clients · persistent UDP identified · replacement and exit detected"
+        "PASS  Running clients · socket reuse, executable change and exit detected"
     )?;
     writeln!(
         out,

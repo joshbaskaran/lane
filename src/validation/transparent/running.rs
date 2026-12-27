@@ -13,6 +13,8 @@ use std::{
 struct Observation {
     process: OwnedFd,
     cookie: u64,
+    image: File,
+    path: std::path::PathBuf,
 }
 
 fn slot(process: &OwnedFd) -> io::Result<File> {
@@ -34,7 +36,10 @@ impl Observation {
         {
             return Err(fail("Expected an open UDP socket in the launch namespace"));
         }
+        let path = std::path::PathBuf::from(format!("/proc/{}/exe", app.process.id()));
         Ok(Self {
+            image: File::open(&path)?,
+            path,
             process,
             cookie: socket_cookie(socket)?,
         })
@@ -42,7 +47,14 @@ impl Observation {
 
     fn current(&self) -> io::Result<bool> {
         match slot(&self.process) {
-            Ok(socket) => Ok(socket_cookie(socket)? == self.cookie),
+            Ok(socket) => {
+                // The child stays unreaped during inspection and the open
+                // image pins its inode even if the file is unlinked.
+                let image = self.image.metadata()?;
+                let now = fs::metadata(&self.path)?;
+                Ok(socket_cookie(socket)? == self.cookie
+                    && (image.dev(), image.ino()) == (now.dev(), now.ino()))
+            }
             Err(e) if matches!(e.raw_os_error(), Some(nix::libc::ESRCH | nix::libc::EBADF)) => {
                 Ok(false)
             }
@@ -76,9 +88,30 @@ pub(super) fn check(selected: &mut Launch, peer: &mut Launch) -> io::Result<()> 
         return Err(fail("Replacement socket retained a stale identity"));
     }
     let next = Observation::capture(selected)?;
+    // Bash preserves explicit descriptor 9 across exec. Wait for cat to
+    // echo our marker so a pre-exec snapshot cannot pass this check.
+    let input = selected
+        .process
+        .stdin
+        .as_mut()
+        .ok_or_else(|| fail("Missing child input"))?;
+    input.write_all(b"exec /usr/bin/cat\ny")?;
+    let mut marker = [0];
+    selected
+        .process
+        .stdout
+        .as_mut()
+        .ok_or_else(|| fail("Missing child output"))?
+        .read_exact(&mut marker)?;
+    let replaced = Observation::capture(selected)?;
+    if marker != *b"y" || replaced.cookie != next.cookie || next.current()? {
+        return Err(fail(
+            "Executable change did not invalidate socket attribution",
+        ));
+    }
     drop(selected.process.stdin.take());
     selected.process.wait()?;
-    if next.current()? || !other.current()? {
+    if replaced.current()? || !other.current()? {
         return Err(fail("Incorrect socket identity after exit"));
     }
     peer.verify_send(SEND, Some(1))
