@@ -77,3 +77,5 @@ Lane stores its demo database at `$XDG_DATA_HOME/lane/demo.sqlite3`, falling bac
 Open Rules and select an app to edit its assignment. Selecting a different primary starts in Strict mode. Fallback uses the first connected interface if the primary fails. Priority tries one named backup and blocks if both are unavailable. The primary takes over when it returns. Turn off Remember assignment to remove the saved pin and use the current route only until exit.
 
 History recording starts enabled. Settings lets you pause it, clear saved usage or retain 7, 30 (default) or 90 UTC calendar days including today. Shortening retention removes older data immediately. Clearing does not stop recording or reset live session counters. Only simulated traffic generated while Lane is running counts toward history.
+
+For session continuity, see the [development handoff](docs/handoff.md).
