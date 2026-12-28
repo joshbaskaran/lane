@@ -391,7 +391,7 @@ impl Device {
                     } else if !custom {
                         "Following default"
                     } else {
-                        "Lane launch  ·  App override"
+                        "App override"
                     })),
             );
         let mut networks = div().flex().flex_wrap().gap_2();
@@ -428,7 +428,7 @@ impl Device {
         body = body.child(networks);
         let Some(plan) = plan else {
             return body.child(div().mt_3().text_color(rgb(MUTED)).child(
-                "Choose a link to preview a launch. No process will start until you confirm.",
+                "Choose a network to save an exception. Active routing sessions follow saved changes.",
             ));
         };
         if !targets.contains(&plan.primary) {

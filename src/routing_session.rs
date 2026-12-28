@@ -44,11 +44,16 @@ fn start_ticks(stat: &[u8]) -> Option<u64> {
         .ok()
 }
 
-fn snapshot() -> io::Result<String> {
+fn snapshot(guarded: bool) -> io::Result<String> {
     let policy = crate::ui::device::Plans::saved_preview()?;
     let mut rows = Vec::new();
     for app in policy.applications {
-        let [mode, ipv4, ipv6] = app.session_choice()?;
+        let [mode, ipv4, ipv6] = match app.session_choice() {
+            // Keep the PID in the inventory so it cannot silently share
+            // another application's assignment while its link is unknown.
+            Err(_) if guarded => [0, 0, 0],
+            result => result?,
+        };
         for pid in app.pids {
             let stat = match std::fs::read(format!("/proc/{pid}/stat")) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
@@ -91,7 +96,7 @@ fn exchange(
     let mut inventory = || match scan() {
         Err(e) if guarded => {
             eprintln!("Lane: discovery failed ({e}). Blocking desktop app traffic until recovery.");
-            Ok("[]\n".to_owned())
+            Ok("null\n".to_owned())
         }
         result => result,
     };
@@ -175,7 +180,7 @@ pub(crate) fn guard(
     let request = frame(&links)
         .ok_or_else(|| io::Error::other("Invalid guard interfaces"))?
         .replacen("v1 lease ", "v4 guard ", 1);
-    run_guard(connect()?, &request, stop, ready, snapshot)
+    run_guard(connect()?, &request, stop, ready, || snapshot(true))
 }
 
 fn run_guard(
@@ -213,9 +218,15 @@ pub fn run(args: &[OsString]) -> ExitCode {
     } else {
         request
     };
-    match connect()
-        .and_then(|socket| exchange(socket, &request, io::stdout().lock(), snapshot, || {}))
-    {
+    match connect().and_then(|socket| {
+        exchange(
+            socket,
+            &request,
+            io::stdout().lock(),
+            || snapshot(guarded),
+            || {},
+        )
+    }) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Lane: {e}");
@@ -276,7 +287,7 @@ mod tests {
         )?;
         let mut sent = String::new();
         server.read_to_string(&mut sent)?;
-        assert_eq!(sent, "v4 guard eth0\n[]\n[[23,42,2,1,0]]\n");
+        assert_eq!(sent, "v4 guard eth0\nnull\n[[23,42,2,1,0]]\n");
         Ok(())
     }
     #[test]
@@ -328,7 +339,7 @@ mod tests {
             server.write_all(reply.as_bytes())?;
             server.shutdown(std::net::Shutdown::Write)?;
             let request = "v1 lease eth0\n";
-            let result = exchange(client, request, Vec::new(), snapshot, || {});
+            let result = exchange(client, request, Vec::new(), || snapshot(false), || {});
             assert_eq!(result.is_ok(), reply.contains("restored"));
             let mut actual = String::new();
             server.read_to_string(&mut actual)?;

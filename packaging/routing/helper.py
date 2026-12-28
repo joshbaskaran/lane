@@ -127,15 +127,26 @@ def scope(uid, pid, ticks):
 def classify(lease, rows, live=False):
     if not isinstance(rows, list) or len(rows) > 512:
         raise ValueError('Invalid inventory')
-    links = {r[4] for r in lease['rows']}
+    guarded = 'guard' in lease
+    if guarded:
+        links = set()
+        for _, _, _, name, index, _ in lease['rows']:
+            try:
+                if socket.if_nametoindex(name) == index:
+                    links.add(index)
+            except OSError:
+                continue
+    else:
+        links = {r[4] for r in lease['rows']}
     groups = {}
     for row in rows:
         if (not isinstance(row, list) or len(row) != 5
                 or any(type(v) is not int or not 0 <= v < 2**63 for v in row)):
             raise ValueError('Invalid application record')
         pid, ticks, mode, v4, v6 = row
+        allowed = {v4, v6} <= links | {0}
         if (pid <= 1 or not ticks or mode > 2 or (not mode and (v4 or v6))
-                or not {v4, v6} <= links | {0}):
+                or (not guarded and not allowed)):
             raise ValueError('Invalid application selection')
         try:
             key = scope(lease['uid'], pid, ticks)
@@ -149,12 +160,16 @@ def classify(lease, rows, live=False):
             if mode == 2 and 'guard' not in lease:
                 raise ValueError('Override lacks a dedicated desktop scope')
             continue
-        choice = (v4, v6) if mode else None
+        # The catch-all keeps an unapproved scope blocked. Its policy
+        # must not clear valid assignments for unrelated applications.
+        choice = (v4, v6) if mode and allowed else None
         if groups.setdefault(key, choice) != choice:
             if 'guard' not in lease:
                 raise ValueError('Conflicting assignments in shared application scope')
             groups[key] = None
     assigned = {k: v for k, v in groups.items() if v is not None}
+    if guarded:
+        lease['blocked'] = len(groups) - len(assigned)
     if not assigned and not live:
         raise ValueError('No assigned application scopes')
     return assigned
@@ -241,8 +256,12 @@ def publish(lease, groups):
     STATUS.mkdir(mode=0o700, exist_ok=True)
     STATUS.chmod(0o711)
     pending = STATUS/'pending'
-    pending.write_text(json.dumps(dict(uid=lease['uid'], guarded='guard' in lease,
-                                       scopes=len(groups), unsupported=lease.get('unsupported', 0))))
+    report = dict(uid=lease['uid'], guarded='guard' in lease, scopes=len(groups),
+                  unsupported=lease.get('unsupported', 0))
+    if report['guarded']:
+        report['blocked'] = lease.get('blocked', 0)
+        report['degraded'] = lease.get('degraded', False)
+    pending.write_text(json.dumps(report))
     pending.chmod(0o644)
     pending.replace(STATUS/'current')
 
@@ -346,12 +365,16 @@ def snapshot(conn, lease, deadline):
         return None
     rows = json.loads(response)
     lease['unsupported'] = 0
-    try:
+    if guarded:
+        lease.update(blocked=0, degraded=False)
+    else:
         check_indices(lease)
+    try:
         return classify(lease, rows, live=True)
     except (ValueError, OSError):
         if not guarded:
             raise
+        lease['degraded'] = True
         # A bad inventory cannot release the desktop guard.
         return {}
 
@@ -365,6 +388,7 @@ def replace_groups(lease, groups):
             raise
         # A short-lived app may disappear between inventory and nft commit.
         # Keep the parent guard while awaiting a fresh inventory.
+        lease['degraded'] = True
         attach(lease, {}, refresh=True)
         return {}
 

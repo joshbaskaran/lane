@@ -336,7 +336,7 @@ impl Device {
             return panel.child("Select a native app under Installed to launch it with Lane.");
         };
         let Identity::Executable(path) = key else {
-            return panel.child("Preview only · Games and shared launchers opened outside Lane still follow Linux routes.");
+            return panel.child("Launch through your game client. Desktop routing requires an active session and a supported app scope.");
         };
         if !path.starts_with("/usr/bin") {
             return panel.child("For custom executables use lane launch in a terminal.");

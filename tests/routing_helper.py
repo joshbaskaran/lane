@@ -350,6 +350,16 @@ assert state() == baseline
 print('PASS  pending recovery refuses new authorization without modifying routes')
 
 
+guarded = dict(lease, guard=fixture, unsupported=0)
+other = ('other.scope', 12345)
+with patch.object(helper, 'scope', side_effect=lambda u, p, t: fixture if p == 123 else other):
+    for rejected in ([[124, 1, 2, 999, 0]], [[124, 1, 0, 0, 0]],
+                     [[124, 1, 2, index, 0], [125, 1, 0, 0, 0]]):
+        assert helper.classify(guarded, [row, *rejected], live=True) == {fixture: (index, 0)}
+        assert guarded['blocked'] == 1
+print('PASS  conflicting, unassigned and out-of-session choices isolate only affected scopes')
+
+
 def blocked(port):
     with socket.socket(type=socket.SOCK_DGRAM) as udp:
         try:
@@ -401,10 +411,15 @@ with right, right.makefile('rb') as replies:
     assert replies.readline() == b'v4 active\n'
     assert replies.readline() == b'v4 snapshot\n'
     assert json.loads((helper.STATUS/'current').read_bytes()) == dict(
-        uid=uid, guarded=True, scopes=0, unsupported=1)
+        uid=uid, guarded=True, scopes=0, unsupported=1, blocked=0, degraded=False)
     blocked(9201)
+    right.sendall(b'null\n')
+    assert replies.readline() == b'v4 snapshot\n'
+    assert json.loads((helper.STATUS/'current').read_bytes())['degraded']
+    blocked(9206)
     right.sendall(json.dumps([row]).encode() + b'\n')
     assert replies.readline() == b'v4 snapshot\n'
+    assert not json.loads((helper.STATUS/'current').read_bytes())['degraded']
     with socket.socket(type=socket.SOCK_DGRAM) as udp:
         udp.sendto(b'assigned', ('203.0.113.8', 9202))
     observed = json.loads(helper.nft('list table inet observer\n'))['nftables']
@@ -419,6 +434,7 @@ with right, right.makefile('rb') as replies:
     right.sendall(b'[[123,10,2,999,0]]\n')
     assert replies.readline() == b'v4 snapshot\n'
     blocked(9203)
+    assert json.loads((helper.STATUS/'current').read_bytes())['blocked'] == 1
     ip('link', 'del', names[1])
     right.sendall(json.dumps([row]).encode() + b'\n')
     assert replies.readline() == b'v4 snapshot\n'
