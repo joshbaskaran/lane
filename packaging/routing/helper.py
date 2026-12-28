@@ -177,6 +177,8 @@ def attach(lease, groups, refresh=False):
              f'add chain {table} source {{ type nat hook postrouting priority srcnat; }}']
     if refresh:
         rules = [f'flush chain {table} classify']
+    elif 'guard' in lease:
+        rules.append(f'add chain {table} verify {{ type filter hook postrouting priority 110; }}')
     for (path, inode), choices in groups.items():
         if (Path('/sys/fs/cgroup')/path).stat().st_ino != inode:
             raise ValueError('Scope replaced')
@@ -202,6 +204,11 @@ def attach(lease, groups, refresh=False):
             continue
         rules.append(f'add rule {table} source meta skuid {uid} meta mark {mark} '
                      f'meta oif {index} counter masquerade')
+        if 'guard' in lease:
+            # Output still sees the original interface. Check the final
+            # route in postrouting, where socket cgroup matching is unavailable.
+            rules.append(f'add rule {table} verify meta skuid {uid} meta mark {mark} '
+                         f'meta oif != {index} counter drop')
     nft('\n'.join(rules) + '\n')
     for path, inode in groups:
         if (Path('/sys/fs/cgroup')/path).stat().st_ino != inode:

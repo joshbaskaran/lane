@@ -343,6 +343,20 @@ with right, right.makefile('rb') as replies:
         table = json.loads((helper.STATE/'lease.json').read_bytes())['classifier']
         rules = json.loads(helper.nft(f'list chain inet {table} classify\n'))['nftables']
         assert rules[-1]['rule']['expr'][-2]['counter']['packets'] == 2
+    with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as udp:
+        try:
+            udp.sendto(b'first', ('2001:db8:8::1', 9200))
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError('Unclassified IPv6 packet escaped')
+    ip('link', 'set', 'lo', 'up')
+    with socket.socket(type=socket.SOCK_DGRAM) as local:
+        local.bind(('127.0.0.1', 0))
+        local.settimeout(1)
+        local.sendto(b'local', local.getsockname())
+        assert local.recv(16) == b'local'
+    ip('link', 'set', 'lo', 'down')
     right.sendall(b'[[124,10,2,0,0]]\n')
     assert replies.readline() == b'v4 active\n'
     assert replies.readline() == b'v4 snapshot\n'
@@ -355,6 +369,13 @@ with right, right.makefile('rb') as replies:
         udp.sendto(b'assigned', ('203.0.113.8', 9202))
     observed = json.loads(helper.nft('list table inet observer\n'))['nftables']
     assert observed[-1]['rule']['expr'][-1]['counter']['packets'] == 5
+    # Removing both the private lookup and terminal rule exposes the main
+    # default. The independent egress guard must reject that wrong interface.
+    for priority in ('31942', '31943'):
+        ip('-4', 'rule', 'del', 'pref', priority)
+    blocked(9205)
+    rules = json.loads(helper.nft(f'list chain inet {table} verify\n'))['nftables']
+    assert rules[-1]['rule']['expr'][-2]['counter']['packets'] == 1
     right.sendall(b'[[123,10,2,999,0]]\n')
     assert replies.readline() == b'v4 snapshot\n'
     blocked(9203)
