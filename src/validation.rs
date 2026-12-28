@@ -283,6 +283,10 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
         out,
         "PASS  Identity routing · shared Proton and Wine loader, native client and duplicate name rejection"
     )?;
+    writeln!(
+        out,
+        "PASS  Saved policies · default, exceptions, strict loss, backup, recovery and stale revision rejection"
+    )?;
     writeln!(out, "PASS  Disposable namespace · two dummy links")?;
     clients::run()?;
     writeln!(

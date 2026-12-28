@@ -5,6 +5,7 @@ import os
 import shutil
 from pathlib import Path
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -226,12 +227,20 @@ def verify_rollback():
 # Neither process accepts identities or paths from the test controller.
 def resolver(pipe):
     restrict(False)
+    env = {'XDG_DATA_DIRS': str(root), 'XDG_DATA_HOME': str(root), 'PATH': '/usr/bin'}
+    latest = 0
     while pipe.recv(1):
-        output = subprocess.check_output([lane, 'identify', '--json'], timeout=3,
-                                         env={'XDG_DATA_DIRS': str(root), 'PATH': '/usr/bin'})
-        if len(output) > 65536:
-            raise RuntimeError('Unexpected identity inventory size')
-        pipe.send(output)
+        output = subprocess.run([lane, 'policy', '--json'], timeout=3, env=env,
+                                capture_output=True, check=False)
+        if output.returncode or len(output.stdout) > 65536:
+            pipe.send(b'[]')
+            continue
+        report = json.loads(output.stdout)
+        if report['revision'] < latest:
+            pipe.send(b'[]')
+            continue
+        latest = report['revision']
+        pipe.send(json.dumps(report['applications'], separators=(',', ':')).encode())
     os._exit(0)
 
 
@@ -251,6 +260,17 @@ def mapped_image(proc, expected):
     return False
 
 
+def saved_mark(group):
+    choice = group['ipv6' if v6 else 'ipv4']
+    if not isinstance(choice, dict):
+        return None
+    for mark, link in enumerate(links, 1):
+        if (choice == {'selected': pins[link]}
+                and socket.if_nametoindex(link) == pins[link]['index']):
+            return mark
+    return None
+
+
 def application_verdict():
     packet = receive()
     _, proto, port = packet
@@ -259,28 +279,58 @@ def application_verdict():
     if first is not None:
         lookup.send(b'?')
         groups = json.loads(lookup.recv(65536))
-        identities = [group['identity'] for group in groups if int(first[0].name) in group['pids']]
-        if len(identities) == 1 and first == snapshot(proto, port):
-            key = identities[0]
+        matches = [group for group in groups if int(first[0].name) in group['pids']]
+        if len(matches) == 1 and first == snapshot(proto, port):
+            key = matches[0]['identity']
     # Bind a typed identity to its expected on-disk loader. Do not authorize
     # a different process merely because it displays the same game name.
-    for (role, executable, identity, mark), image in zip(fixtures, images, strict=True):
+    for (role, executable, identity), image in zip(fixtures, images, strict=True):
         if (key is not None and key == identity and first[2] == executable
                 and first[3:5] == binaries[executable]
                 and mapped_image(first[0], image) and snapshot(proto, port) == first):
+            mark = saved_mark(matches[0])
             decide(packet[0], mark)
-            return role
+            return role if mark else b'blocked'
     decide(packet[0], None)
     return b'blocked'
 
 
+def write_preferences(revision, default, overrides):
+    # Disposable controller storage. The privileged helper never opens SQLite.
+    directory = root/'lane'
+    directory.mkdir(mode=0o700, exist_ok=True)
+    path = directory/'networks.sqlite3'
+    body = json.dumps([default, overrides]).encode()
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        db.execute('CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body BLOB NOT NULL)')
+        db.execute('INSERT OR REPLACE INTO preferences VALUES(1,?,?)', (revision, body))
+    path.chmod(0o600)
+
+
 def run_identity_clients():
+    a, b = [dict(name=name, index=socket.if_nametoindex(name)) for name in links]
+    game = [fixtures[0][2], dict(name='Game', primary=a, policy='Strict')]
+    launcher = [fixtures[1][2], dict(name='Launcher', primary=b, policy={'Backup': a})]
+    stale = [fixtures[0][2], dict(name='Game', primary=dict(a, index=99999), policy='Fallback')]
+    # Expected marks live only in this unprivileged test oracle.
+    cases = [
+        # Revision, default, exceptions, expected marks, simulated link event.
+        (1, b, [game, launcher], [1, 2, 2], None),
+        (2, a, [launcher], [1, 2, 1], None),
+        (3, b, [stale], [None, 2, 2], None),
+        (4, None, [game], [1, None, None], None),
+        (5, b, [game, launcher], [1, 1, None], b'v1:address-loss'),
+        (5, b, [game, launcher], [1, 2, 2], b'v1:address-return'),
+        (3, a, [], [None, None, None], None),  # stale revision
+        (6, a, [game, game], [None, None, None], None),  # invalid snapshot
+        (7, b, [], [2, 2, 2], None),  # removed overrides
+    ]
     code = f"""import mmap, socket, sys
 if sys.argv[1]:
     with open(sys.argv[1], 'rb') as image:
         mapping = mmap.mmap(image.fileno(), 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ)
 print('ready', flush=True)
-for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM) * {len(cases)}:
     input()
     with socket.socket({int(family)}, kind) as s:
         s.setblocking(False)
@@ -292,35 +342,41 @@ for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
 """
     with contextlib.ExitStack() as stack:
         children = []
-        for (role, loader, _, expected), image in zip(fixtures, images, strict=True):
+        for (role, loader, _), image in zip(fixtures, images, strict=True):
             proc = stack.enter_context(subprocess.Popen(
                 [loader, '-IS', '-c', code, image or ''], stdin=subprocess.PIPE, stdout=subprocess.PIPE))
             stack.callback(proc.kill)
             if proc.stdout.readline() != b'ready\n':
                 raise RuntimeError('Identity client unavailable')
-            children.append((proc, role, expected))
-        for protocol in ('UDP', 'TCP'):
-            for proc, role, expected in children:
-                before = counters()
-                proc.stdin.write(b'go\n')
-                proc.stdin.flush()
-                request(b'v1:identity', role)
-                after = counters()
-                if any(after[name]-before[name] != int(i == expected)
-                       for i, name in enumerate(links, 1)):
-                    raise RuntimeError(('Identity routing', role, before, after))
-                proc.stdin.write(b'close\n')
-                proc.stdin.flush()
-                if proc.stdout.readline() != b'closed\n':
-                    raise RuntimeError(('Socket did not close', protocol))
-                if protocol == 'TCP':
-                    # Leave each exited client unreaped until ExitStack cleanup.
-                    os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+            children.append((proc, role))
+        for step, (revision, default, rules, expected_marks, event) in enumerate(cases, 1):
+            if event:
+                request(event)
+            write_preferences(revision, default, rules)
+            for protocol in ('UDP', 'TCP'):
+                for (proc, role), expected in zip(children, expected_marks + [None, None], strict=True):
+                    before = counters()
+                    proc.stdin.write(b'go\n')
+                    proc.stdin.flush()
+                    request(b'v1:identity', role if expected else b'blocked')
+                    after = counters()
+                    if any(after[name]-before[name] != int(i == expected)
+                           for i, name in enumerate(links, 1)):
+                        raise RuntimeError(('Identity routing', revision, protocol, role, before, after))
+                    proc.stdin.write(b'close\n')
+                    proc.stdin.flush()
+                    if proc.stdout.readline() != b'closed\n':
+                        raise RuntimeError(('Socket did not close', protocol))
+                    if step == len(cases) and protocol == 'TCP':
+                        # Leave each exited client unreaped until ExitStack cleanup.
+                        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
 
 
 def serve(channel):
+    global pins
     restrict(True)
     setup()
+    pins = {name: dict(name=name, index=socket.if_nametoindex(name)) for name in links}
     held = []
     stopped = False
     channel.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
@@ -354,6 +410,13 @@ def serve(channel):
             exe = verdict(default, overrides, held.pop(0) if held else None)
             reply = {None:b'blocked', bash:b'game', python:b'browser',
                      Path(sys.executable).resolve():b'browser'}[exe]
+        elif request in (b'v1:address-loss', b'v1:address-return') and not held:
+            address = '2001:db8:2::1/128' if v6 else '192.0.2.2/32'
+            if request == b'v1:address-loss':
+                ip('addr', 'del', address, 'dev', links[1])
+            else:
+                ip('addr', 'add', address, 'dev', links[1], *(['nodad'] if v6 else []))
+                ip('route', 'replace', 'default', 'dev', links[1], 'table', '102')
         elif request == b'v1:loss' and not held:
             ip('route', 'del', 'default', 'table', '102')
         elif request == b'v1:restore' and not held:
@@ -385,11 +448,11 @@ for image in images:
         image.write_bytes(bytes(4096))
 image_ids = {p: (p.stat().st_dev, p.stat().st_ino) for p in images if p}
 fixtures = [
-    (b'proton', wine, {'Steam': 238960}, 1),
-    (b'wine', wine, {'Wine': list(bytes(launcher_image))}, 2),
-    (b'firefox', firefox, {'Executable': list(bytes(firefox))}, 2),
-    (b'blocked', wine, None, None),
-    (b'blocked', wine, None, None),
+    (b'proton', wine, {'Steam': 238960}),
+    (b'wine', wine, {'Wine': list(bytes(launcher_image))}),
+    (b'firefox', firefox, {'Executable': list(bytes(firefox))}),
+    (b'blocked', wine, None),
+    (b'blocked', wine, None),
 ]
 binaries = {exe: (exe.stat().st_dev, exe.stat().st_ino) for exe in (wine, firefox)}
 
