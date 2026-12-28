@@ -264,6 +264,10 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
         out,
         "PASS  Shared desktop · IPv4 + IPv6 TCP and UDP default, executable override, loss and rollback"
     )?;
+    writeln!(
+        out,
+        "PASS  Shared desktop · concurrent packets, shared descriptors, port reuse and controller loss"
+    )?;
     writeln!(out, "PASS  Disposable namespace · two dummy links")?;
     clients::run()?;
     writeln!(

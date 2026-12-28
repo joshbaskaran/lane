@@ -74,7 +74,7 @@ table FAMILY desktop {
 """.replace("FAMILY", table).replace("DESTINATION", destination))
 
 
-def owner(proto, port):
+def snapshot(proto, port):
     # Reject reused ports and shared descriptors. No app-provided names or marks.
     rows = Path('/proc/net/' + proto + ('6' if v6 else '')).read_text().splitlines()[1:]
     inodes = [r.split()[9] for r in rows if int(r.split()[1].split(':')[1], 16) == port]
@@ -86,15 +86,34 @@ def owner(proto, port):
             if not (proc/'ns/net').samefile('/proc/self/ns/net'):
                 continue
             exe = (proc/'exe').resolve(strict=True)
+            identity = exe.stat()
+            start = (proc/'stat').read_text().rsplit(')', 1)[1].split()[19]
             for fd in (proc/'fd').iterdir():
-                if os.readlink(fd) == f'socket:[{inodes[0]}]' and (proc/'exe').samefile(exe):
-                    owners.add((proc, exe))
+                try:
+                    link = os.readlink(fd)
+                except FileNotFoundError:
+                    if proc.name == '1':
+                        continue
+                    return None
+                if link == f'socket:[{inodes[0]}]' and (proc/'exe').samefile(exe):
+                    owners.add((proc, start, exe, identity.st_dev, identity.st_ino, inodes[0]))
         except (FileNotFoundError, ProcessLookupError):
-            continue
-    return owners.pop()[1] if len(owners) == 1 else None
+            return None
+        except PermissionError:
+            return None
+    return owners.pop() if len(owners) == 1 else None
 
 
-def classify(default, exceptions):
+def owner(proto, port):
+    # Reject visible ownership changes during lookup. Two samples cannot
+    # prove continuity between packet creation and delivery to the queue.
+    first = snapshot(proto, port)
+    if first is None or snapshot(proto, port) != first:
+        return None
+    return first[2]
+
+
+def receive():
     msg = queue.recv(4096)
     attrs = {}
     offset = 20
@@ -108,10 +127,15 @@ def classify(default, exceptions):
     if len(header) != size or (not v6 and header[0] != 0x45):
         raise ValueError('Unexpected lab packet header')
     proto = {17: 'udp', 6: 'tcp'}[header[6 if v6 else 9]]
-    exe = owner(proto, int.from_bytes(header[-4:-2], 'big'))
+    return attrs[1][:4], proto, int.from_bytes(header[-4:-2], 'big')
+
+
+def classify(default, exceptions, packet=None):
+    packet_id, proto, port = packet or receive()
+    exe = owner(proto, port)
     mark = exceptions.get(exe, default) if exe else None
     # NFQA_VERDICT_HDR followed by NFQA_MARK. Unresolved ownership drops.
-    data = struct.pack('!I', int(bool(mark))) + attrs[1][:4]
+    data = struct.pack('!I', int(bool(mark))) + packet_id
     data += struct.pack('=HH', 8, 3) + struct.pack('!I', mark or 0)
     # Two separate attributes, unlike configuration messages.
     body = struct.pack('!BBH', 0, 0, 42) + struct.pack('=HH', 12, 2) + data
@@ -139,16 +163,22 @@ with subprocess.Popen([python, '-IS', '-c', browser], stdin=subprocess.PIPE) as 
      subprocess.Popen([bash, '--norc', '-c', game], stdin=subprocess.PIPE) as play:
     try:
         for default in (2, 1, 2):
-            for child, exe, expected in [(play, bash, 1), (web, python, default)]:
-                before = counters()
+            for child in (web, play):
                 child.stdin.write(b'go\n')
                 child.stdin.flush()
-                actual = classify(default, {bash: 1})
+            # Hold both packets before either verdict. Verify the independent
+            # counter delta for each, regardless of scheduling order.
+            pending = {bash: 1, python: default}
+            for packet in (receive(), receive()):
+                before = counters()
+                actual = classify(default, {bash: 1}, packet)
+                expected = pending.pop(actual)
                 time.sleep(.01)
                 after = counters()
-                if actual != exe or any(after[n]-before[n] != int(i == expected)
-                                        for i,n in enumerate(links, 1)):
-                    raise RuntimeError(('concurrent', exe, actual, before, after))
+                if any(after[n]-before[n] != int(i == expected)
+                       for i, n in enumerate(links, 1)):
+                    raise RuntimeError(('concurrent', actual, before, after))
+            for child in (web, play):
                 child.stdin.write(b'close\n')
                 child.stdin.flush()
     finally:
@@ -189,6 +219,49 @@ input()
 
         if expected is None:
             ip('route', 'add', 'default', 'dev', links[1], 'table', '102')
+
+# A shared descriptor and two separate sockets bound to the same port
+# must both be rejected even when a working default exists.
+def rejected(sender):
+    before = counters()
+    sender.sendto(b'x', (destination, 9050))
+    actual = classify(2, {bash: 1})
+    if actual is not None or counters() != before:
+        raise RuntimeError('Ambiguous socket reached a link')
+
+
+with socket.socket(family, socket.SOCK_DGRAM) as sender:
+    sender.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    sender.bind(('', 0))
+    with subprocess.Popen([bash, '--norc', '-c', 'echo ready; read -r x'],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(sender.fileno(),)) as holder:
+        try:
+            if holder.stdout.readline() != b'ready\n':
+                raise RuntimeError('Descriptor holder failed to start')
+            rejected(sender)
+        finally:
+            holder.kill()
+    with socket.socket(family, socket.SOCK_DGRAM) as peer:
+        peer.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        peer.bind(sender.getsockname())
+        rejected(sender)
+    # The remaining socket must recover once attribution is unique.
+    before = counters()
+    sender.sendto(b'x', (destination, 9050))
+    if classify(2, {}) != Path(sys.executable).resolve() or counters() != {
+            'lab-a': before['lab-a'], 'lab-b': before['lab-b'] + 1}:
+        raise RuntimeError('Unique owner did not recover')
+
+# Closing the listener must not silently restore the main route.
+queue.close()
+before = counters()
+with socket.socket(family, socket.SOCK_DGRAM) as sender:
+    try:
+        sender.sendto(b'x', (destination, 9050))
+    except PermissionError:
+        pass
+if counters() != before:
+    raise RuntimeError('Controller loss leaked to the main route')
 
 subprocess.run(['/usr/bin/nft', 'delete', 'table', table, 'desktop'], check=True)
 for mark in ('1', '2'):
