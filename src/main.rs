@@ -8,6 +8,7 @@ mod history;
 mod ipc;
 mod launch;
 mod routing;
+mod routing_session;
 mod setup;
 mod storage;
 mod tray;
@@ -18,6 +19,11 @@ use std::{process::ExitCode, time::Duration};
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [command, tail @ ..] = args.as_slice()
+        && command == "routing-session"
+    {
+        return routing_session::run(tail);
+    }
     if let [command, rest @ ..] = args.as_slice()
         && (command == "launch" || command == "__lane_child" || command == "__lane_watch")
     {

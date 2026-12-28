@@ -33,6 +33,8 @@ with tempfile.TemporaryDirectory() as directory:
                for a in preview['applications'])
     assert 'no changes applied' in run('policy')
     run('policy', '--bad', expected=2)
+    run('routing-session', 'lo', expected=2)
+    run('routing-session', 'test0', 'test0', expected=2)
     run('daemon', '--json', expected=2)
     run('usage', '--invalid', expected=2)
     assert json.loads(run('usage', '--json')) == []

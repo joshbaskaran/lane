@@ -16,7 +16,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 dest=$tmp/$name
 mkdir -p "$dest/docs" "$dest/packaging/systemd/user"
 install -m755 "$binary" "$dest/lane"
-install -m644 docs/{architecture,host-recovery,security,release,roadmap,vpn-accounting}.md "$dest/docs/"
+install -m644 docs/{architecture,host-recovery,security,release,roadmap,system-routing,vpn-accounting}.md "$dest/docs/"
 install -m644 packaging/systemd/user/lane.service "$dest/packaging/systemd/user/"
 install -m644 packaging/preview.md "$dest/README.md"
 install -m755 packaging/manage.py "$dest/manage.py"

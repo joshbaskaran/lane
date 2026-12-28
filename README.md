@@ -157,3 +157,7 @@ lane diagnostics clear
 ```
 
 The private `diagnostics.sqlite3` journal retains the most recent 500 events across sessions. Clearing removes the journal entries without changing consent or deleting previously exported files. CLI JSON goes to standard output. Never share the raw database. Events are best effort. A busy database, an abrupt exit or an older running supervisor can leave gaps. Network attachment alone cannot establish connectivity or VPN protection.
+
+## Optional system routing integration
+
+The [separate system package](docs/system-routing.md) is a review build for short, Polkit-authorized marked routing sessions. It is never installed by the preview manager. The ordinary desktop app and discovery service stay unprivileged. The application classifier remains isolated, so this package alone cannot redirect Firefox, Steam or other ordinary launches. Read the [emergency stop procedure](docs/system-routing.md#emergency-stop) before deployment.
