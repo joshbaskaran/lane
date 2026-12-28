@@ -1,5 +1,7 @@
 # Workstation testing and recovery
 
+If the optional desktop guard is active, use **Networks → Stop guard** in the owning Lane instance. After confirmation choose **Revoke approval** to prevent resumption at the next tray startup. If Lane cannot confirm cleanup, follow the [system helper emergency stop](system-routing.md#emergency-stop). A managed tray restart can resume a saved approval.
+
 Start with a single disposable application. Keep the discovery service unprivileged and leave existing applications open. Record the active interfaces and default routes before testing. Never bring a host link down to simulate loss. Use the isolated validator for that scenario.
 
 ## Stop an application test
