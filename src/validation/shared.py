@@ -243,19 +243,55 @@ def verify_rollback():
 def resolver(pipe):
     restrict(False)
     env = {'XDG_DATA_DIRS': str(root), 'XDG_DATA_HOME': str(root), 'PATH': '/usr/bin'}
+    path = root/'lane/networks.sqlite3'
+    db = opened = None
+    previous = None
     latest = 0
-    while pipe.recv(1):
-        output = subprocess.run([lane, 'policy', '--json'], timeout=3, env=env,
-                                capture_output=True, check=False)
-        if output.returncode or len(output.stdout) > 65536:
-            pipe.send(b'[]')
-            continue
-        report = json.loads(output.stdout)
-        if report['revision'] < latest:
-            pipe.send(b'[]')
-            continue
-        latest = report['revision']
-        pipe.send(json.dumps(report['applications'], separators=(',', ':')).encode())
+    accepted = None
+    while command := pipe.recv(1):
+        try:
+            stat = path.stat()
+            file_id = (stat.st_dev, stat.st_ino)
+            if db is None or file_id != opened:
+                if db is not None:
+                    db.close()
+                    db = None
+                db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=.05)
+                db.execute('PRAGMA trusted_schema=OFF')
+                opened = file_id
+                previous = None
+            version = db.execute('PRAGMA data_version').fetchone()[0]
+            if command == b'=':
+                pipe.send(b'=' if version == previous else b'?')
+                continue
+            # A link-only change may legitimately reuse the same saved policy.
+            # A different policy body must advance its revision.
+            revision, body = db.execute(
+                'SELECT revision,body FROM preferences WHERE id=1').fetchone() or (0, None)
+            if (type(revision) is not int or revision <= 0 or revision < latest
+                    or (revision == latest and body != accepted)):
+                previous = version
+                pipe.send(b'[]')
+                continue
+            output = subprocess.run([lane, 'policy', '--json'], timeout=3, env=env,
+                                    capture_output=True, check=False)
+            if output.returncode or len(output.stdout) > 65536:
+                previous = None
+                pipe.send(b'[]')
+                continue
+            report = json.loads(output.stdout)
+            if (report['revision'] != revision
+                    or db.execute('PRAGMA data_version').fetchone()[0] != version
+                    or not os.path.samestat(path.stat(), stat)):
+                previous = None
+                pipe.send(b'[]')
+                continue
+            previous = version
+            latest, accepted = revision, body
+            pipe.send(json.dumps(report['applications'], separators=(',', ':')).encode())
+        except (sqlite3.Error, OSError, subprocess.TimeoutExpired):
+            previous = None
+            pipe.send(b'?' if command == b'=' else b'[]')
     os._exit(0)
 
 
@@ -318,8 +354,16 @@ def application_verdict(bindings):
     first = snapshot(proto, port)
     key = None
     if first is not None:
-        binding = bindings.get(int(first[0].name))
-        if binding and binding[0] == (first[1], first[3], first[4]):
+        pid = int(first[0].name)
+        epoch = first[1], first[3], first[4]
+        binding = bindings.get(pid)
+        if bindings and (not binding or binding[0] != epoch):
+            # A new child can open the next socket without a policy edit.
+            replacement = refresh()
+            bindings.clear()
+            bindings.update(replacement)
+            binding = bindings.get(pid)
+        if binding and binding[0] == epoch:
             key = binding[1]['identity']
     # Bind a typed identity to its expected on-disk loader. Do not authorize
     # a different process merely because it displays the same game name.
@@ -365,6 +409,7 @@ def run_identity_clients():
         (4, None, [game], [1, None, None], None),
         (5, b, [game, launcher], [1, 1, None], b'v1:address-loss'),
         (5, b, [game, launcher], [1, 2, 2], b'v1:address-return'),
+        (5, a, [], [None, None, None], None),  # changed body with an old revision
         (3, a, [], [None, None, None], None),  # stale revision
         (6, a, [game, game], [None, None, None], None),  # invalid snapshot
         (7, b, [], [2, 2, 2], None),  # removed overrides
@@ -397,8 +442,25 @@ for line in sys.stdin:
         for step, (revision, default, rules, expected_marks, event) in enumerate(cases, 1):
             if event:
                 request(event)
-            write_preferences(revision, default, rules)
-            request(b'v1:refresh')
+            if event != b'v1:address-return':
+                write_preferences(revision, default, rules)
+            if step == 1:
+                # First socket populates the cache. A second native client then
+                # appears without touching the policy or either interface.
+                for _ in range(2):
+                    with subprocess.Popen([firefox, '-IS', '-c', code, ''],
+                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as late:
+                        try:
+                            if late.stdout.readline() != b'ready\n':
+                                raise RuntimeError('Late browser client failed')
+                            before = counters()
+                            late.stdin.write(f'UDP {destination} 9050\n'.encode())
+                            late.stdin.flush()
+                            request(b'v1:identity', b'firefox')
+                            if counters() != {'lab-a':before['lab-a'], 'lab-b':before['lab-b']+1}:
+                                raise RuntimeError('New browser process lost its default')
+                        finally:
+                            late.kill()
             # Exercise both resolver destinations, an unlisted address and
             # ordinary sockets before, during and after a primary outage.
             targets = [(destination, 9050)]
@@ -440,7 +502,7 @@ def serve(channel):
     lifetime.register(pidfd, select.POLLIN)
     lifetime.register(channel, select.POLLIN)
     held = []
-    bindings = {}
+    bindings = None
     stopped = False
     channel.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
     credentials = struct.pack('=iII', controller, os.getuid(), os.getgid())
@@ -485,9 +547,13 @@ def serve(channel):
             return True
         if stopped:
             reply = b'rejected'
-        elif request == b'v1:refresh' and not held:
-            bindings = refresh()
         elif request == b'v1:identity' and not held:
+            if bindings is not None:
+                lookup.send(b'=')
+                if lookup.recv(1) != b'=':
+                    bindings = None
+            if bindings is None:
+                bindings = refresh()
             reply = application_verdict(bindings)
         elif request == b'v1:pair' and not held:
             held = [receive(), receive()]
@@ -498,7 +564,7 @@ def serve(channel):
             reply = {None:b'blocked', bash:b'game', python:b'browser',
                      Path(sys.executable).resolve():b'browser'}[exe]
         elif request in (b'v1:address-loss', b'v1:address-return') and not held:
-            bindings.clear()
+            bindings = None
             address = '2001:db8:2::1/128' if v6 else '192.0.2.2/32'
             if request == b'v1:address-loss':
                 ip('addr', 'del', address, 'dev', links[1])

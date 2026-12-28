@@ -287,7 +287,7 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
     )?;
     writeln!(
         out,
-        "PASS  Saved policies · default, exceptions, strict loss, backup, recovery and stale revision rejection"
+        "PASS  Saved policies · automatic reload, new processes, recovery and conflicting revision rejection"
     )?;
     writeln!(
         out,
