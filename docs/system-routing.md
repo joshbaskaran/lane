@@ -13,15 +13,20 @@ ip -4 rule show
 ip -6 rule show
 ip -4 route show table all
 ip -6 route show table all
+sudo nft list tables
 ```
 
-Starting the rollback unit stops both the socket and its worker before retrying cleanup. Expect both to be inactive. Check against the original routes and rules, including tables 31940 and 31942, priorities 31940–31943 and protocol 199. The rollback action never flushes a table, touches DNS or disconnects links. It removes exact rule and route specifications from the private journal. If cleanup fails, keep the socket stopped, retain /run/lane-routing/lease.json and inspect the system journal. Do not delete the journal or flush unrelated routes. Reboot clears these nonpersistent kernel entries. The package does not enable the socket at boot.
+Starting the rollback unit stops both the socket and its worker before retrying cleanup. Expect both to be inactive. Check against the original routes and rules, including tables 31940 and 31942, priorities 31940–31943 and protocol 199. The rollback action never flushes a table, touches DNS or disconnects links. It deletes the journaled lane_apps_ table before removing exact rule and route specifications from the private journal. If cleanup fails, keep the socket stopped, retain /run/lane-routing/lease.json and inspect the system journal. Do not delete the journal or flush unrelated routes. Reboot clears these nonpersistent kernel entries. The package does not enable the socket at boot.
 
 ## Scope and limits
 
-A single foreground client can request at most two gateway interfaces for 60 seconds. Slot one uses mark 0x4c410001 and slot two uses 0x4c410002. Rules match the requesting UID as well as the mark. The local routing table remains first. Each slot has a terminal unreachable rule for each address family, including a missing family. Losing the client socket or original process triggers cleanup. systemd runs the same idempotent cleanup after worker failure. Starting a second session while one is active is unsupported.
+A single foreground client can request at most two gateway interfaces for 60 seconds. In marked-only mode slot one uses mark 0x4c410001 and slot two uses 0x4c410002. Rules match the requesting UID as well as the mark. The local routing table remains first. Each slot has a terminal unreachable rule for each address family, including a missing family. Losing the client socket or original process triggers cleanup. systemd runs the same idempotent cleanup after worker failure. Starting a second session while one is active is unsupported.
 
-The helper does not mark desktop traffic, identify games, configure a resolver or provide a VPN kill switch. The isolated classifier is not installed. After rollback, marked packets can follow ordinary routes again. A future classifier must stop sending marks before teardown. The slots are for controlled integration tests only. Existing policy routing, VPNs, firewall mark users, namespace containers and route manager races require separate compatibility review. Reserve the marks, priorities, tables and protocol exclusively. Preflight cannot prevent a concurrent administrator from changing them.
+The separate application action accepts a snapshot of up to 512 records under 32 KiB. Each record contains a PID, start ticks, assignment mode (0 unassigned, 1 default, 2 override) and two interface indices (zero blocks that family for assigned apps). The client supplies intent. The helper checks process ownership, start time and user systemd app scope before and after authorization. It rejects conflicting choices within a scope and unsupported overrides. Background processes outside supported scopes skip defaults. Every process sharing a matched scope can be affected, including later children. This does not prove executable identity.
+
+Application mode requires /usr/bin/nft and cgroup v2 socket matching. The output hook checks socket UID and scope for unmarked unicast TCP and UDP. Route relookup can lose the UID, so local policy rules use random session marks without a UID selector. Other mark users could collide. Masquerade corrects the outbound source. Existing connections can break and conntrack translations can outlive cleanup. Test with fresh connections. New scopes, preference edits and link changes need a fresh session. Shared resolver traffic, inbound replies, VPN protection and live socket migration are not covered. This is an isolated integration preview only.
+
+Existing policy routing, VPNs, firewall mark users, namespace containers and route manager races require separate compatibility review. Reserve the marks, priorities, tables and protocol exclusively. Preflight cannot prevent a concurrent administrator from changing them.
 
 ## Packaging and verification
 

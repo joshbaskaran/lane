@@ -10,4 +10,13 @@
       <allow_active>auth_admin</allow_active>
     </defaults>
   </action>
+  <action id="org.lane.routing.applications">
+    <description>Route running application scopes with Lane</description>
+    <message>Administrator authentication is required to reroute or block ordinary TCP and UDP traffic for your selected application scopes using $(links) for up to 60 seconds.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
 </policyconfig>

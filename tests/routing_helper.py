@@ -1,5 +1,6 @@
 """Exercise the system helper with isolated routes and simulated Polkit."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import signal
@@ -183,3 +184,62 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
     assert os.waitpid(pid, 0)[1] == 0
 assert state() == baseline
 print('PASS  automatic expiry, cleanup confirmation and caller exit with inherited descriptor')
+
+prefix = 'user.slice/user-1000.slice/user@1000.service/app.slice/'
+app = prefix + 'app-steam-123.scope'
+assert helper.app_path(1000, app + '/worker') == app
+assert helper.app_path(1001, app) is None
+assert helper.app_path(1000, prefix + 'app-x";.scope') is None
+# The disposable network namespace inherits the test runner's real cgroup.
+path = 'user.slice'
+fixture = (path, (Path('/sys/fs/cgroup')/path).stat().st_ino)
+index = socket.if_nametoindex(names[1])
+row = [123, 10, 2, index, 0]
+with patch.object(helper, 'scope', return_value=fixture):
+    for bad in [[row, [124, 11, 0, 0, 0]], [[123, 10, 2, 999, 0]], [[True]*5]]:
+        try:
+            helper.classify(lease, bad)
+        except ValueError:
+            continue
+        raise AssertionError('Accepted invalid application inventory')
+    groups = helper.classify(lease, [row])
+helper.nft('create table inet observer\n'
+           'add chain inet observer count { type filter hook postrouting priority 110; }\n'
+           'add rule inet observer count oifname "test-b" ip saddr 192.0.2.2 counter\n')
+left, right = socket.socketpair()
+pid = os.fork()
+if not pid:
+    right.close()
+    with patch.object(helper, 'scope', return_value=fixture), patch.object(helper, 'authorize') as auth:
+        helper.serve(left)
+        assert auth.call_args.args[-1] == 'org.lane.routing.applications'
+    os._exit(0)
+left.close()
+right.settimeout(5)
+right.sendall(b'v2 apps test-a test-b|' + json.dumps([row]).encode() + b'\n')
+assert right.recv(128) == b'v2 active\n'
+with socket.socket(type=socket.SOCK_DGRAM) as udp, socket.socket() as tcp:
+    udp.sendto(b'lane', ('203.0.113.8', 9050))
+    tcp.setblocking(False)
+    tcp.connect_ex(('203.0.113.8', 9051))
+with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as udp:
+    try:
+        udp.sendto(b'blocked', ('2001:db8:8::1', 9050))
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError('IPv6 assignment did not block')
+observed = json.loads(helper.nft('list table inet observer\n'))['nftables']
+assert observed[-1]['rule']['expr'][-1]['counter']['packets'] == 2
+right.close()
+assert os.waitpid(pid, 0)[1] == 0 and state() == baseline
+assert b'lane_apps_' not in helper.nft('list tables\n')
+pid = os.fork()
+if not pid:
+    helper.apply(lease, groups)
+    os.kill(os.getpid(), signal.SIGKILL)
+assert os.waitpid(pid, 0)[1] == signal.SIGKILL
+helper.rollback()
+tables = helper.nft('list tables\n')
+assert b'observer' in tables and b'lane_apps_' not in tables and state() == baseline
+print('PASS  ordinary TCP and UDP egress and source, IPv6 block, shared scope conflict and recovery')
