@@ -99,6 +99,22 @@ fn run_lab(output: async_channel::Sender<String>) -> io::Result<std::process::Ex
 }
 
 impl Plans {
+    fn saved_label(&self) -> String {
+        if self.save_error {
+            return "Unsaved · Reopen Lane to reload preferences".into();
+        }
+        let count = self.count();
+        let noun = if count == 1 {
+            "exception"
+        } else {
+            "exceptions"
+        };
+        if self.revision == 0 {
+            return "No saved policy".into();
+        }
+        format!("Saved revision {}  ·  {count} {noun}", self.revision)
+    }
+
     fn set_default(&mut self, target: Option<Target>) {
         if self.default_link != target {
             self.default_link = target;
@@ -319,9 +335,31 @@ impl Device {
                     .child(format!("{} · Missing or hidden", target.name)),
             );
         }
-        div().p_3().mb_3().rounded_lg().bg(rgb(PANEL)).text_xs().child(row)
-            .when(self.plans.read(cx).save_error, |d| d.child(div().mt_2().text_color(rgb(0xfbbf24)).child("Preferences unavailable or changed in another window. Reopen Lane to reload before editing.")))
-            .child(div().mt_2().text_color(rgb(MUTED)).child("Lane launches only · System-wide routing is off. Apps opened elsewhere follow Linux routes."))
+        let plans = self.plans.read(cx);
+        div()
+            .p_3()
+            .mb_3()
+            .rounded_lg()
+            .bg(rgb(PANEL))
+            .text_xs()
+            .child(row)
+            .child(
+                div()
+                    .mt_2()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(rgb(if plans.save_error { 0xfbbf24 } else { ACCENT }))
+                            .child(plans.saved_label()),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child("Lane launches only · System-wide routing is off."),
+                    ),
+            )
     }
 
     pub(super) fn editor(&self, key: &Identity, name: &str, cx: &Context<Self>) -> Div {
@@ -739,6 +777,24 @@ mod tests {
             history: [Traffic::default(); crate::demo::WINDOW],
             available: 0,
         }
+    }
+
+    #[test]
+    fn revision_label_distinguishes_unsaved_edits() {
+        let mut plans = Plans::default();
+        assert_eq!(plans.saved_label(), "No saved policy");
+        plans.revision = 4;
+        plans.assign(
+            Identity::Steam(42),
+            "Game".into(),
+            Target {
+                name: "test".into(),
+                index: Some(2),
+            },
+        );
+        assert_eq!(plans.saved_label(), "Saved revision 4  ·  1 exception");
+        plans.save_error = true;
+        assert!(plans.saved_label().starts_with("Unsaved"));
     }
 
     #[test]
