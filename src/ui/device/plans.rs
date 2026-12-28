@@ -354,11 +354,11 @@ impl Device {
                             .text_color(rgb(if plans.save_error { 0xfbbf24 } else { ACCENT }))
                             .child(plans.saved_label()),
                     )
-                    .child(
-                        div()
-                            .text_color(rgb(MUTED))
-                            .child("Applies to Lane launches · Other apps need a routing session."),
-                    ),
+                    .child(div().text_color(rgb(MUTED)).child(
+                        super::enforcement::status().unwrap_or_else(|| {
+                            "Lane launches · No confirmed app routing session".into()
+                        }),
+                    )),
             )
     }
 

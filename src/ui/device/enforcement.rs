@@ -1,0 +1,65 @@
+//! Only trust a fresh aggregate heartbeat from the root-owned helper.
+use nix::unistd::Uid;
+use std::{fs::File, io::Read, os::unix::fs::MetadataExt, time::Duration};
+
+#[derive(serde::Deserialize)]
+struct Report {
+    uid: u32,
+    guarded: bool,
+    scopes: usize,
+    unsupported: usize,
+}
+
+fn label(report: Report, user: u32, age: Duration) -> Option<String> {
+    if report.uid != user {
+        return None;
+    }
+    if age > Duration::from_secs(7) {
+        return Some("Routing status stale · Check the system helper".into());
+    }
+    let mode = if report.guarded {
+        "Guard active"
+    } else {
+        "Temporary routing"
+    };
+    Some(format!(
+        "{mode} · {} assigned scopes · {} unsupported processes",
+        report.scopes, report.unsupported
+    ))
+}
+
+pub(super) fn status() -> Option<String> {
+    let file = File::open("/run/lane-routing-status/current").ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 || meta.len() > 512 {
+        return None;
+    }
+    let age = meta.modified().ok()?.elapsed().ok()?;
+    let report = serde_json::from_reader(file.take(512)).ok()?;
+    label(report, Uid::current().as_raw(), age)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_fresh_same_user_reports_show_active() {
+        let report = || Report {
+            uid: 42,
+            guarded: true,
+            scopes: 2,
+            unsupported: 3,
+        };
+        assert!(label(report(), 12, Duration::ZERO).is_none());
+        assert!(
+            label(report(), 42, Duration::from_secs(9))
+                .unwrap()
+                .contains("stale")
+        );
+        assert!(
+            label(report(), 42, Duration::ZERO)
+                .unwrap()
+                .contains("3 unsupported")
+        );
+    }
+}

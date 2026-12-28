@@ -268,6 +268,8 @@ with right, right.makefile('rb') as replies:
     for port, (rows, packets) in enumerate([([row], 3), ([primary], 3), ([row], 4), ([], 4)], 9100):
         right.sendall(json.dumps(rows).encode() + b'\n')
         assert replies.readline() == b'v3 snapshot\n'
+        report = json.loads((helper.STATUS/"current").read_bytes())
+        assert report == dict(uid=uid, guarded=False, scopes=len(rows), unsupported=0)
         with socket.socket(type=socket.SOCK_DGRAM) as udp:
             udp.sendto(b'live', ('203.0.113.8', port))
         observed = json.loads(helper.nft('list table inet observer\n'))['nftables']
@@ -279,6 +281,7 @@ with right, right.makefile('rb') as replies:
     assert replies.readline() == b'v3 restored\n'
 assert os.waitpid(pid, 0)[1] == 0 and state() == baseline
 assert b'lane_apps_' not in helper.nft('list tables\n')
+assert not (helper.STATUS/"current").exists()
 print('PASS  live discovery, reassignment, removal and cleanup under one authorization')
 
 left, right = socket.socketpair()

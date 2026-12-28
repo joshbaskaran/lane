@@ -16,6 +16,7 @@ import sys
 import time
 
 STATE = Path('/run/lane-routing')
+STATUS = Path('/run/lane-routing-status')
 ACTION = 'org.lane.routing.lease'
 ENV = {'PATH': '/usr/bin', 'LC_ALL': 'C'}
 FAMILIES = ('-4', '-6')
@@ -142,6 +143,8 @@ def classify(lease, rows, live=False):
                 continue
             raise
         if key is None:
+            if live:
+                lease['unsupported'] += 1
             if mode == 2:
                 raise ValueError('Override lacks a dedicated desktop scope')
             continue
@@ -189,7 +192,18 @@ def attach(lease, groups, refresh=False):
             raise ValueError('Scope replaced during attachment')
 
 
+def publish(lease, groups):
+    STATUS.mkdir(mode=0o700, exist_ok=True)
+    STATUS.chmod(0o711)
+    pending = STATUS/'pending'
+    pending.write_text(json.dumps(dict(uid=lease['uid'], guarded='guard' in lease,
+                                       scopes=len(groups), unsupported=lease.get('unsupported', 0))))
+    pending.chmod(0o644)
+    pending.replace(STATUS/'current')
+
+
 def rollback():
+    (STATUS/'current').unlink(missing_ok=True)
     journal = STATE/'lease.json'
     if not journal.exists():
         return
@@ -281,6 +295,7 @@ def snapshot(conn, lease, deadline):
     conn.sendall(b'v3 snapshot\n')
     rows = json.loads(receive(conn, min(deadline, time.monotonic()+3)))
     check_indices(lease)
+    lease['unsupported'] = 0
     return classify(lease, rows, live=True)
 
 
@@ -298,6 +313,7 @@ def follow(conn, watch, lease, groups, deadline):
         if updated != groups:
             attach(lease, updated, refresh=True)
             groups = updated
+        publish(lease, groups)
 
 
 def serve(conn):
@@ -332,6 +348,7 @@ def serve(conn):
             if watch.poll(0):
                 return
             groups = snapshot(conn, lease, time.monotonic()+3)
+            unsupported = lease.pop('unsupported')
         elif apps:
             groups = classify(lease, rows)
             authorize(pid, uid, names, 'org.lane.routing.applications')
@@ -343,6 +360,9 @@ def serve(conn):
             return
         try:
             installed = apply(lease, groups)
+            if live:
+                installed['unsupported'] = unsupported
+                publish(installed, groups)
             deadline = time.monotonic() + SESSION_MS/1000
             conn.sendall(version + b' active\n')
             if live:
