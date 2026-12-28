@@ -1,0 +1,30 @@
+# System routing helper · integration preview
+
+This optional, separate package is for review. Nothing in the regular preview installer deploys it. Do not give the desktop app sudo rights, file capabilities or a passwordless Polkit rule.
+
+## Emergency stop
+
+On a machine with the reviewed system package installed, an administrator can use:
+
+```sh
+sudo systemctl start lane-routing-rollback.service
+systemctl is-active lane-routing.socket lane-routing.service
+ip -4 rule show
+ip -6 rule show
+ip -4 route show table all
+ip -6 route show table all
+```
+
+Starting the rollback unit stops both the socket and its worker before retrying cleanup. Expect both to be inactive. Check against the original routes and rules, including tables 31940 and 31942, priorities 31940–31943 and protocol 199. The rollback action never flushes a table, touches DNS or disconnects links. It removes exact rule and route specifications from the private journal. If cleanup fails, keep the socket stopped, retain /run/lane-routing/lease.json and inspect the system journal. Do not delete the journal or flush unrelated routes. Reboot clears these nonpersistent kernel entries. The package does not enable the socket at boot.
+
+## Scope and limits
+
+A single foreground client can request at most two gateway interfaces for 60 seconds. Slot one uses mark 0x4c410001 and slot two uses 0x4c410002. Rules match the requesting UID as well as the mark. The local routing table remains first. Each slot has a terminal unreachable rule for each address family, including a missing family. Losing the client socket or original process triggers cleanup. systemd runs the same idempotent cleanup after worker failure. Starting a second session while one is active is unsupported.
+
+The helper does not mark desktop traffic, identify games, configure a resolver or provide a VPN kill switch. The isolated classifier is not installed. After rollback, marked packets can follow ordinary routes again. A future classifier must stop sending marks before teardown. The slots are for controlled integration tests only. Existing policy routing, VPNs, firewall mark users, namespace containers and route manager races require separate compatibility review. Reserve the marks, priorities, tables and protocol exclusively. Preflight cannot prevent a concurrent administrator from changing them.
+
+## Packaging and verification
+
+Run `make -C packaging/routing stage DESTDIR=/absolute/empty/staging-directory` as a regular user. Review the package tree before any separate system installation. Requires Linux 6.5+ with SO_PEERPIDFD, modern iproute2 JSON support, systemd, Polkit with an active desktop agent, and /usr/bin/python3. The system package must own all files as root. Its sysusers entry defines the lane-routing group. Membership allows a request, and every session still needs fresh administrator authentication from an active local user. No user-supplied shell, route table, UID, mark or gateway is accepted. The system helper executes only fixed system utilities. The unprivileged client command is `lane routing-session IFACE [SECOND_IFACE]`.
+
+Run `/usr/bin/python3 -IS tests/routing_package.py` for staged unit verification and `/usr/bin/python3 -IS tests/routing_helper.py` for disposable kernel tests. The latter maps only namespace root, checks that root clients are rejected, then simulates eligibility and Polkit responses. It does not exercise a real desktop prompt, SELinux policy or system service startup. The system package is not yet verified on a live host. Before removing a deployed package, stop and verify recovery as above, disable any locally enabled socket, remove only package-owned files and reload systemd.

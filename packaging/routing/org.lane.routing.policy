@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<policyconfig>
+  <vendor>Lane</vendor>
+  <action id="org.lane.routing.lease">
+    <description>Start a temporary Lane routing session</description>
+    <message>Administrator authentication is required to route your Lane-marked traffic through $(links) for up to 60 seconds.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

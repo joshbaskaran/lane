@@ -26,3 +26,7 @@ Run only through Lane’s isolated validator. Each address family gets a new net
 The shared lab helper has no installed unit or public socket. The namespace init process holds only CAP_NET_ADMIN in the disposable user namespace. On controller disconnect it closes the listener, checks that the test packet cannot leave, and exits without removing the protective rule early. Normal rollback is an explicit final step after the queue closes. A timeout or helper failure ends the PID namespace. Never install this fixture as a system service.
 
 The helper watches the authorized controller with a pidfd. An inherited socket cannot keep the lab active after that controller exits. On loss Lane verifies that the queue has stopped forwarding and then lets the disposable namespace tear down. A rejected policy refresh leaves no authorized bindings until a valid snapshot restores them.
+
+## Optional system package
+
+The separate [system helper recovery guide](system-routing.md#emergency-stop) covers emergency stop, verification and uninstall. The regular Lane preview and discovery daemon do not install this service.

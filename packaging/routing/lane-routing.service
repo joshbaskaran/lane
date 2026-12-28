@@ -1,0 +1,32 @@
+[Unit]
+Description=Lane temporary routing session
+Requires=lane-routing.socket
+After=lane-routing.socket polkit.service
+PartOf=lane-routing.socket
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -IS /usr/libexec/lane-routing/helper.py serve
+ExecStopPost=/usr/bin/python3 -IS /usr/libexec/lane-routing/helper.py rollback
+RuntimeMaxSec=135s
+TimeoutStopSec=60s
+RuntimeDirectory=lane-routing
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6

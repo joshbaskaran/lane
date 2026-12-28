@@ -1,0 +1,13 @@
+[Unit]
+Description=Lane temporary routing requests
+
+[Socket]
+ListenStream=/run/lane-routing.sock
+SocketMode=0660
+SocketGroup=lane-routing
+RemoveOnStop=yes
+Backlog=4
+FlushPending=yes
+
+[Install]
+WantedBy=sockets.target
