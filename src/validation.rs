@@ -289,6 +289,10 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
         out,
         "PASS  Saved policies · default, exceptions, strict loss, backup, recovery and stale revision rejection"
     )?;
+    writeln!(
+        out,
+        "PASS  Per-app DNS · resolver restrictions on TCP and UDP ports 53 and 853 across failover"
+    )?;
     writeln!(out, "PASS  Disposable namespace · two dummy links")?;
     clients::run()?;
     writeln!(

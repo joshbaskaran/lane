@@ -636,7 +636,7 @@ impl Device {
                 for (label, detail) in [
                     (
                         "Processes",
-                        "Lane detected socket replacement and process exit.",
+                        "Lane verified the controller before setup and detected process exit.",
                     ),
                     (
                         "Routes",
@@ -652,11 +652,11 @@ impl Device {
                     ),
                     (
                         "DNS",
-                        "Separate resolver caches returned fresh answers after restart.",
+                        "Apps could reach only their selected link’s resolver on ports 53 and 853.",
                     ),
                     (
                         "Encrypted",
-                        "DNS over TLS and HTTPS recovered without plaintext fallback.",
+                        "Separate DNS tests verified TLS and HTTPS recovery without plaintext fallback.",
                     ),
                 ] {
                     observations = observations.child(lab_observation(label, detail));

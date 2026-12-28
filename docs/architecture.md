@@ -149,3 +149,9 @@ This is a fixture for fresh TCP and UDP sockets, not a privileged service. Never
 ## Runtime identity in discovery v2
 
 Steam desktop entries with a single numeric launch target and explicit app-steam-gameid-N or app-steam-appN-INSTANCE scopes share the Steam ID. Plain app-steam-N scopes may contain an instance number. Wine loaders are identified by one distinct executable .exe file mapping or read-only PE header at offset zero. A matching Steam compatdata prefix links a Proton image to the game. Conflicts or missing evidence decline this inference. Wine mapping reads are bounded to 4 MiB. Neither command lines nor process environments are read. Browser helpers in recognized desktop scopes and instance services inherit the desktop identity unless independently installed. This is inventory evidence only. The new Steam and Wine identity variants require matching discovery client and daemon versions.
+
+### M13 shared DNS destination checks
+
+The disposable fixture intercepts TCP and UDP ports 53 and 853 in each address family. It permits only the resolver address associated with the verified app’s selected interface. The test sends synthetic datagrams and TCP connection attempts to both resolver addresses and a third, unlisted address. It checks per-interface transmit counters before, during and after address loss. Closing the queue also blocks these ports. The helper reads only the fixed IP header and ports.
+
+This validates destination selection, not DNS answers, TLS or QUIC sessions. The earlier isolated resolver tests cover answers and encrypted transport separately. Applications using the system resolver can delegate queries to another process. Attributing those queries and handling arbitrary DNS over HTTPS on shared port 443 remain open for the desktop.

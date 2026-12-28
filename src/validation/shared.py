@@ -24,6 +24,7 @@ disconnect = sys.argv[3] != 'normal'
 v6 = sys.argv[2] == '6'
 family = socket.AF_INET6 if v6 else socket.AF_INET
 destination = '2001:db8:3::5' if v6 else '203.0.113.5'
+resolvers = ('2001:db8:53::1', '2001:db8:53::2') if v6 else ('203.0.113.53', '203.0.113.54')
 table = 'ip6' if v6 else 'ip'
 size = 44 if v6 else 24
 
@@ -74,6 +75,7 @@ def setup():
     table FAMILY desktop {
         chain route {
             type route hook output priority mangle; policy accept;
+            meta l4proto { tcp, udp } th dport { 53, 853 } queue num 42
             FAMILY daddr DESTINATION meta l4proto { tcp, udp } th dport 9050 queue num 42
         }
         chain source {
@@ -140,11 +142,17 @@ def receive():
     if len(header) != size or (not v6 and header[0] != 0x45):
         raise ValueError('Unexpected lab packet header')
     proto = {17: 'udp', 6: 'tcp'}[header[6 if v6 else 9]]
-    return attrs[1][:4], proto, int.from_bytes(header[-4:-2], 'big')
+    source_port, service = struct.unpack('!HH', header[-4:])
+    address = socket.inet_ntop(family, header[24:40] if v6 else header[16:20])
+    return attrs[1][:4], proto, source_port, service, address
 
 
 def verdict(default, exceptions, packet=None):
-    packet_id, proto, port = packet or receive()
+    packet_id, proto, port, service, address = packet or receive()
+    # The generic executable tests must never authorize resolver traffic.
+    if service != 9050 or address != destination:
+        decide(packet_id, None)
+        return None
     exe = owner(proto, port)
     mark = exceptions.get(exe, default) if exe else None
     decide(packet_id, mark)
@@ -211,11 +219,12 @@ def rollback():
 
 def verify_blocked():
     before = counters()
-    with socket.socket(family, socket.SOCK_DGRAM) as sender:
-        try:
-            sender.sendto(b'x', (destination, 9050))
-        except PermissionError:
-            pass
+    for target in ((destination, 9050), (resolvers[0], 53), (resolvers[1], 853)):
+        with socket.socket(family, socket.SOCK_DGRAM) as sender:
+            try:
+                sender.sendto(b'x', target)
+            except PermissionError:
+                pass
     if counters() != before:
         raise RuntimeError('Controller loss leaked to the main route')
 
@@ -305,7 +314,7 @@ def refresh():
 
 def application_verdict(bindings):
     packet = receive()
-    _, proto, port = packet
+    _, proto, port, service, address = packet
     first = snapshot(proto, port)
     key = None
     if first is not None:
@@ -319,6 +328,11 @@ def application_verdict(bindings):
                 and first[3:5] == binaries[executable]
                 and mapped_image(first[0], image) and snapshot(proto, port) == first):
             mark = saved_mark(binding[1])
+            if service in (53, 853):
+                if not mark or address != resolvers[mark - 1]:
+                    mark = None
+            elif service != 9050 or address != destination:
+                mark = None
             decide(packet[0], mark)
             return role if mark else b'blocked'
     decide(packet[0], None)
@@ -360,11 +374,12 @@ if sys.argv[1]:
     with open(sys.argv[1], 'rb') as image:
         mapping = mmap.mmap(image.fileno(), 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ)
 print('ready', flush=True)
-for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM) * {len(cases)}:
-    input()
+for line in sys.stdin:
+    protocol, address, port = line.split()
+    kind = socket.SOCK_DGRAM if protocol == 'UDP' else socket.SOCK_STREAM
     with socket.socket({int(family)}, kind) as s:
         s.setblocking(False)
-        s.connect_ex(('{destination}', 9050))
+        s.connect_ex((address, int(port)))
         if kind == socket.SOCK_DGRAM:
             s.send(b'x')
         input()
@@ -384,23 +399,35 @@ for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM) * {len(cases)}:
                 request(event)
             write_preferences(revision, default, rules)
             request(b'v1:refresh')
-            for protocol in ('UDP', 'TCP'):
-                for (proc, role), expected in zip(children, expected_marks + [None, None], strict=True):
-                    before = counters()
-                    proc.stdin.write(b'go\n')
-                    proc.stdin.flush()
-                    request(b'v1:identity', role if expected else b'blocked')
-                    after = counters()
-                    if any(after[name]-before[name] != int(i == expected)
-                           for i, name in enumerate(links, 1)):
-                        raise RuntimeError(('Identity routing', revision, protocol, role, before, after))
-                    proc.stdin.write(b'close\n')
-                    proc.stdin.flush()
-                    if proc.stdout.readline() != b'closed\n':
-                        raise RuntimeError(('Socket did not close', protocol))
-                    if step == len(cases) and protocol == 'TCP':
-                        # Leave each exited client unreaped until ExitStack cleanup.
-                        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+            # Exercise both resolver destinations, an unlisted address and
+            # ordinary sockets before, during and after a primary outage.
+            targets = [(destination, 9050)]
+            if step in (1, 5, 6):
+                targets += [(host, port) for host in (*resolvers, destination)
+                            for port in (53, 853)]
+            for address, port in targets:
+                for protocol in ('UDP', 'TCP'):
+                    for (proc, role), mark in zip(children, expected_marks + [None, None], strict=True):
+                        expected = mark
+                        if port != 9050 and mark and address != resolvers[mark - 1]:
+                            expected = None
+                        before = counters()
+                        proc.stdin.write(f'{protocol} {address} {port}\n'.encode())
+                        proc.stdin.flush()
+                        request(b'v1:identity', role if expected else b'blocked')
+                        after = counters()
+                        if any(after[name]-before[name] != int(i == expected)
+                               for i, name in enumerate(links, 1)):
+                            raise RuntimeError(('Identity routing', revision, protocol, role,
+                                                address, port, before, after))
+                        proc.stdin.write(b'close\n')
+                        proc.stdin.flush()
+                        if proc.stdout.readline() != b'closed\n':
+                            raise RuntimeError(('Socket did not close', protocol))
+                        if step == len(cases) and protocol == 'TCP':
+                            # Keep exited children unreaped until ExitStack cleanup.
+                            proc.stdin.close()
+                            os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
 
 
 def serve(channel):
