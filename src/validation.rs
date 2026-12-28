@@ -257,6 +257,7 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
                 family,
                 mode,
             ])
+            .arg(std::env::current_exe()?)
             .output()?;
         if !result.status.success() {
             return Err(fail(format!(
@@ -277,6 +278,10 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
     writeln!(
         out,
         "PASS  Routing helper · capability limits, sender checks, request validation and controller disconnect"
+    )?;
+    writeln!(
+        out,
+        "PASS  Identity routing · shared Proton and Wine loader, native client and duplicate name rejection"
     )?;
     writeln!(out, "PASS  Disposable namespace · two dummy links")?;
     clients::run()?;

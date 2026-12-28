@@ -79,3 +79,9 @@ See [local evaluation builds](release.md) and the [defensive review](security.md
 Use `python3 -IS tests/install.py` after building or `packaging/preview.sh` to verify the unpacked installer. Both use temporary homes. Do not start a second installation over an existing manual or Cargo installation. Updates refresh an already running lane.service pointing at the managed executable and reopen an active tray. The installer never enables a service. Login startup uses an optional XDG autostart entry for tray mode.
 
 The Troubleshoot tab and `lane diagnostics` share a bounded SQLite journal. The supervisor records policy selection, link changes, DNS and helper failures, and observed exits. Discovery and lab events come from the live UI. The workstation fixture uses a disposable data directory to verify policy events, failover order and report redaction. Always keep real diagnostics off unless the desktop user opts in.
+
+## M13 desktop identification
+
+Use `lane identify` for a direct diagnostic snapshot, even with a different daemon build. A read-only workstation check grouped the Firefox service and its helpers, Steam, Path of Exile under Steam ID 238960 (including the Proton process named Main), and Battle.net separately from Agent.exe. Steam used app-steam-appID-INSTANCE.scope. The game image had a read-only zero-offset file mapping. Those patterns are covered by synthetic tests. Process counts change, so check group membership rather than exact counts.
+
+Routing remains isolated. The helper identity test uses the current Lane executable and temporary copies of the system Python interpreter. It requires executable temporary storage. A live process group does not mean Lane rerouted its connections.

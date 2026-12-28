@@ -1,18 +1,23 @@
 """Fixed, disposable shared-desktop fixture. Called inside the Lane lab only."""
+import contextlib
+import json
 import os
+import shutil
 from pathlib import Path
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
-if (os.getpid() != 1 or len(sys.argv) != 4 or sys.argv[3] not in ('normal', 'disconnect') or sys.argv[2] not in ('4', '6')
+if (os.getpid() != 1 or len(sys.argv) != 5 or sys.argv[3] not in ('normal', 'disconnect') or sys.argv[2] not in ('4', '6')
         or os.stat('/proc/self/ns/net').st_ino == int(sys.argv[1])
         or socket.if_nameindex() != [(1, 'lo')] or os.getuid() != 0):
     sys.exit('Expected a fresh isolated network namespace')
 
 
+lane = sys.argv[4]
 disconnect = sys.argv[3] == 'disconnect'
 v6 = sys.argv[2] == '6'
 family = socket.AF_INET6 if v6 else socket.AF_INET
@@ -86,11 +91,14 @@ def snapshot(proto, port):
     owners = set()
     for proc in Path('/proc').glob('[0-9]*'):
         try:
+            stat = (proc/'stat').read_text().rsplit(')', 1)[1].split()
+            if stat[0] == 'Z':  # Already exited, cannot own a socket.
+                continue
             if not (proc/'ns/net').samefile('/proc/self/ns/net'):
                 continue
             exe = (proc/'exe').resolve(strict=True)
             identity = exe.stat()
-            start = (proc/'stat').read_text().rsplit(')', 1)[1].split()[19]
+            start = stat[19]
             for fd in (proc/'fd').iterdir():
                 try:
                     link = os.readlink(fd)
@@ -137,13 +145,17 @@ def verdict(default, exceptions, packet=None):
     packet_id, proto, port = packet or receive()
     exe = owner(proto, port)
     mark = exceptions.get(exe, default) if exe else None
+    decide(packet_id, mark)
+    return exe
+
+
+def decide(packet_id, mark):
     # NFQA_VERDICT_HDR followed by NFQA_MARK. Unresolved ownership drops.
     data = struct.pack('!I', int(bool(mark))) + packet_id
     data += struct.pack('=HH', 8, 3) + struct.pack('!I', mark or 0)
     # Two separate attributes, unlike configuration messages.
     body = struct.pack('!BBH', 0, 0, 42) + struct.pack('=HH', 12, 2) + data
     queue.sendto(struct.pack('=IHHII', 16+len(body), 0x301, 1, 2, 0) + body, (0, 0))
-    return exe
 
 
 def counters():
@@ -210,6 +222,102 @@ def verify_rollback():
         raise RuntimeError('Original network did not recover')
 
 
+# The helper requests fresh inventory from a separate capability-free process.
+# Neither process accepts identities or paths from the test controller.
+def resolver(pipe):
+    restrict(False)
+    while pipe.recv(1):
+        output = subprocess.check_output([lane, 'identify', '--json'], timeout=3,
+                                         env={'XDG_DATA_DIRS': str(root), 'PATH': '/usr/bin'})
+        if len(output) > 65536:
+            raise RuntimeError('Unexpected identity inventory size')
+        pipe.send(output)
+    os._exit(0)
+
+
+def mapped_image(proc, expected):
+    if expected is None:
+        return True
+    try:
+        for row in (proc/'maps').read_bytes().splitlines():
+            fields = row.split(None, 5)
+            if len(fields) == 6 and fields[5] == bytes(expected):
+                major, minor = fields[3].split(b':')
+                device = os.makedev(int(major, 16), int(minor, 16))
+                if (device, int(fields[4])) == image_ids[expected]:
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def application_verdict():
+    packet = receive()
+    _, proto, port = packet
+    first = snapshot(proto, port)
+    key = None
+    if first is not None:
+        lookup.send(b'?')
+        groups = json.loads(lookup.recv(65536))
+        identities = [group['identity'] for group in groups if int(first[0].name) in group['pids']]
+        if len(identities) == 1 and first == snapshot(proto, port):
+            key = identities[0]
+    # Bind a typed identity to its expected on-disk loader. Do not authorize
+    # a different process merely because it displays the same game name.
+    for (role, executable, identity, mark), image in zip(fixtures, images, strict=True):
+        if (key is not None and key == identity and first[2] == executable
+                and first[3:5] == binaries[executable]
+                and mapped_image(first[0], image) and snapshot(proto, port) == first):
+            decide(packet[0], mark)
+            return role
+    decide(packet[0], None)
+    return b'blocked'
+
+
+def run_identity_clients():
+    code = f"""import mmap, socket, sys
+if sys.argv[1]:
+    with open(sys.argv[1], 'rb') as image:
+        mapping = mmap.mmap(image.fileno(), 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ)
+print('ready', flush=True)
+for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+    input()
+    with socket.socket({int(family)}, kind) as s:
+        s.setblocking(False)
+        s.connect_ex(('{destination}', 9050))
+        if kind == socket.SOCK_DGRAM:
+            s.send(b'x')
+        input()
+    print('closed', flush=True)
+"""
+    with contextlib.ExitStack() as stack:
+        children = []
+        for (role, loader, _, expected), image in zip(fixtures, images, strict=True):
+            proc = stack.enter_context(subprocess.Popen(
+                [loader, '-IS', '-c', code, image or ''], stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+            stack.callback(proc.kill)
+            if proc.stdout.readline() != b'ready\n':
+                raise RuntimeError('Identity client unavailable')
+            children.append((proc, role, expected))
+        for protocol in ('UDP', 'TCP'):
+            for proc, role, expected in children:
+                before = counters()
+                proc.stdin.write(b'go\n')
+                proc.stdin.flush()
+                request(b'v1:identity', role)
+                after = counters()
+                if any(after[name]-before[name] != int(i == expected)
+                       for i, name in enumerate(links, 1)):
+                    raise RuntimeError(('Identity routing', role, before, after))
+                proc.stdin.write(b'close\n')
+                proc.stdin.flush()
+                if proc.stdout.readline() != b'closed\n':
+                    raise RuntimeError(('Socket did not close', protocol))
+                if protocol == 'TCP':
+                    # Leave each exited client unreaped until ExitStack cleanup.
+                    os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+
+
 def serve(channel):
     restrict(True)
     setup()
@@ -236,6 +344,8 @@ def serve(channel):
             return True
         if stopped:
             reply = b'rejected'
+        elif request == b'v1:identity' and not held:
+            reply = application_verdict()
         elif request == b'v1:pair' and not held:
             held = [receive(), receive()]
         elif request in (b'v1:first', b'v1:split', b'v1:second'):
@@ -256,17 +366,56 @@ def serve(channel):
         channel.send(reply)
 
 
+# Fixed fixture files created by the namespace supervisor, never supplied
+# by the controller. Both game clients deliberately share one loader.
+scratch = tempfile.TemporaryDirectory(prefix='lane-identity-')
+root = Path(scratch.name).resolve()
+wine = root/'wine64-preloader'
+firefox = root/'firefox'
+for exe in (wine, firefox):
+    shutil.copy(python, exe)
+game_image = root/'steamapps/compatdata/238960/pfx/Game.exe'
+launcher_image = root/'drive_c/Battle.net.exe'
+other_image = root/'other/Battle.net.exe'
+duplicate_id = root/'other/steamapps/compatdata/238960/pfx/Game.exe'
+images = [game_image, launcher_image, None, other_image, duplicate_id]
+for image in images:
+    if image:
+        image.parent.mkdir(parents=True)
+        image.write_bytes(bytes(4096))
+image_ids = {p: (p.stat().st_dev, p.stat().st_ino) for p in images if p}
+fixtures = [
+    (b'proton', wine, {'Steam': 238960}, 1),
+    (b'wine', wine, {'Wine': list(bytes(launcher_image))}, 2),
+    (b'firefox', firefox, {'Executable': list(bytes(firefox))}, 2),
+    (b'blocked', wine, None, None),
+    (b'blocked', wine, None, None),
+]
+binaries = {exe: (exe.stat().st_dev, exe.stat().st_ino) for exe in (wine, firefox)}
+
 server, client = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
 server.settimeout(5)
 client.settimeout(5)
 controller = os.fork()
 if controller:
     client.close()
+    lookup, worker = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    lookup.settimeout(4)
+    scanner = os.fork()
+    if not scanner:
+        lookup.close()
+        server.close()
+        resolver(worker)
+    worker.close()
     orderly = serve(server)
+    lookup.close()
+    if os.waitpid(scanner, 0)[1] != 0:
+        sys.exit('Identity provider failed')
     server.close()
     _, status = os.waitpid(controller, 0)
     if status != 0 or orderly == disconnect:
         sys.exit('Unexpected controller exit')
+    scratch.cleanup()
     sys.exit(0)
 
 server.close()
@@ -295,7 +444,7 @@ if denied.returncode == 0 or b'Operation not permitted' not in denied.stderr:
     raise RuntimeError('Could not verify unprivileged controller')
 if disconnect:
     client.close()
-    sys.exit(0)
+    os._exit(0)
 
 # A descendant with the very same endpoint is not the authorized controller.
 other = os.fork()
@@ -308,6 +457,8 @@ if os.waitpid(other, 0)[1] != 0:
 for invalid in (b'v2:first', b'v1:rollback', b'v1:first\x00', b'v1:split' + b'x'*64):
     request(invalid, b'rejected')
 
+
+run_identity_clients()
 
 # Both programs are already running when the preference changes. They open
 # ordinary sockets on demand and have no knowledge of the classifier.
@@ -418,3 +569,5 @@ request(b'v1:first', b'rejected')
 verify_blocked()
 request(b'v1:rollback')
 verify_rollback()
+
+os._exit(0)
