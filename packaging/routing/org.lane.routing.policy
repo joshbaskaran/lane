@@ -19,4 +19,13 @@
       <allow_active>auth_admin</allow_active>
     </defaults>
   </action>
+  <action id="org.lane.routing.guard">
+    <description>Guard desktop application traffic until Lane stops</description>
+    <message>Administrator authentication is required to route your assigned desktop applications via $(links) and block unclassified external TCP and UDP in your app slice until the foreground controller stops.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
 </policyconfig>

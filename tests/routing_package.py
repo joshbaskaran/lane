@@ -10,7 +10,7 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run(['make', '-s', '-C', source, 'stage', f'DESTDIR={root}'], check=True)
     policy = ET.parse(root/'usr/share/polkit-1/actions/org.lane.routing.policy')
     actions = policy.findall('action')
-    assert [a.attrib['id'] for a in actions] == ['org.lane.routing.lease', 'org.lane.routing.applications']
+    assert [a.attrib['id'] for a in actions] == ['org.lane.routing.lease', 'org.lane.routing.applications', 'org.lane.routing.guard']
     for action in actions:
         assert [action.findtext('defaults/allow_'+mode) for mode in ('any', 'inactive', 'active')] == [
             'no', 'no', 'auth_admin']

@@ -309,3 +309,65 @@ with right, right.makefile('rb') as replies:
 assert os.waitpid(pid, 0)[1] == 0 and state() == baseline
 assert b'lane_apps_' not in helper.nft('list tables\n')
 print('PASS  unauthorized link in a live update ends the lease and restores routing')
+
+def blocked(port):
+    with socket.socket(type=socket.SOCK_DGRAM) as udp:
+        try:
+            udp.sendto(b'first', ('203.0.113.8', port))
+        except PermissionError:
+            return
+    raise AssertionError('Guard leaked an unclassified packet')
+
+
+left, right = socket.socketpair()
+pid = os.fork()
+if not pid:
+    right.close()
+    helper.SESSION_MS = 10
+    helper.REFRESH_MS = 60
+    with patch.object(helper, 'desktop_slice', return_value=fixture), \
+            patch.object(helper, 'scope', side_effect=lambda u, p, t: fixture if p == 123 else None), \
+            patch.object(helper, 'authorize') as auth:
+        helper.serve(left)
+        auth.assert_called_once_with(os.getppid(), uid, names, 'org.lane.routing.guard')
+    os._exit(0)
+left.close()
+with right, right.makefile('rb') as replies:
+    right.settimeout(5)
+    right.sendall(b'v4 guard test-a test-b\n')
+    assert replies.readline() == b'v4 snapshot\n'
+    blocked(9200)
+    with socket.socket() as tcp:
+        tcp.setblocking(False)
+        tcp.connect_ex(('203.0.113.8', 9200))
+        table = json.loads((helper.STATE/'lease.json').read_bytes())['classifier']
+        rules = json.loads(helper.nft(f'list chain inet {table} classify\n'))['nftables']
+        assert rules[-1]['rule']['expr'][-2]['counter']['packets'] == 2
+    right.sendall(b'[[124,10,2,0,0]]\n')
+    assert replies.readline() == b'v4 active\n'
+    assert replies.readline() == b'v4 snapshot\n'
+    assert json.loads((helper.STATUS/'current').read_bytes()) == dict(
+        uid=uid, guarded=True, scopes=0, unsupported=1)
+    blocked(9201)
+    right.sendall(json.dumps([row]).encode() + b'\n')
+    assert replies.readline() == b'v4 snapshot\n'
+    with socket.socket(type=socket.SOCK_DGRAM) as udp:
+        udp.sendto(b'assigned', ('203.0.113.8', 9202))
+    observed = json.loads(helper.nft('list table inet observer\n'))['nftables']
+    assert observed[-1]['rule']['expr'][-1]['counter']['packets'] == 5
+    right.sendall(b'[[123,10,2,999,0]]\n')
+    assert replies.readline() == b'v4 snapshot\n'
+    blocked(9203)
+    ip('link', 'del', names[1])
+    right.sendall(json.dumps([row]).encode() + b'\n')
+    assert replies.readline() == b'v4 snapshot\n'
+    blocked(9204)
+    right.sendall(b'[]\n')
+    right.shutdown(socket.SHUT_WR)
+    assert replies.readline() == b'v4 restored\n'
+assert os.waitpid(pid, 0)[1] == 0
+assert state()[:2] == baseline[:2]
+assert all(str(r.get('table')) not in ('31940', '31942') for family in state()[2:] for r in family)
+assert not (helper.STATUS/'current').exists()
+assert b'lane_apps_' not in helper.nft('list tables\n')
+print('PASS  guard precedes discovery, blocks unknown TCP/UDP, survives expiry and restores on exit')

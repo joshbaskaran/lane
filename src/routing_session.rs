@@ -1,4 +1,4 @@
-//! Explicit, bounded system helper session. No automatic service installation.
+//! Explicit foreground system helper session. No automatic service installation.
 use nix::{
     sys::socket::{getsockopt, sockopt::PeerCredentials},
     unistd::Uid,
@@ -77,8 +77,23 @@ fn exchange(
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     stream.set_read_timeout(Some(Duration::from_secs(90)))?;
     stream.write_all(request.as_bytes())?;
-    let apps = request.starts_with("v3 apps ");
-    let version = if apps { "v3" } else { "v1" };
+    let guarded = request.starts_with("v4 guard ");
+    let apps = guarded || request.starts_with("v3 apps ");
+    let version = if guarded {
+        "v4"
+    } else if apps {
+        "v3"
+    } else {
+        "v1"
+    };
+    let prompt_bytes = format!("{version} snapshot\n");
+    let mut inventory = || match scan() {
+        Err(e) if guarded => {
+            eprintln!("Lane: discovery failed ({e}). Blocking desktop app traffic until recovery.");
+            Ok("[]\n".to_owned())
+        }
+        result => result,
+    };
     let denied = || {
         io::Error::other(
             "Session not confirmed. Check Polkit authorization and lane-routing.service logs.",
@@ -87,17 +102,22 @@ fn exchange(
     if apps {
         let mut prompt = [0; 12];
         stream.read_exact(&mut prompt).map_err(|_| denied())?;
-        if &prompt != b"v3 snapshot\n" {
+        if prompt != prompt_bytes.as_bytes() {
             return Err(denied());
         }
-        stream.write_all(scan()?.as_bytes())?;
+        stream.write_all(inventory()?.as_bytes())?;
     }
     let mut active = [0; 10];
     if stream.read_exact(&mut active).is_err() || active != format!("{version} active\n").as_bytes()
     {
         return Err(denied());
     }
-    if apps {
+    if guarded {
+        writeln!(
+            output,
+            "Desktop guard active. Unclassified external TCP and UDP in app.slice are blocked. Ctrl+C restores ordinary routing."
+        )?;
+    } else if apps {
         writeln!(
             output,
             "Application routing follows saved choices for up to 60 seconds. Checking scopes every 2 seconds. Ctrl+C ends the session."
@@ -117,12 +137,12 @@ fn exchange(
         if message == format!("{version} restored\n").as_bytes() {
             break;
         }
-        if !apps || &message != b"v3 snapshot\n" {
+        if !apps || message != prompt_bytes.as_bytes() {
             return Err(io::Error::other(
                 "Unexpected helper response. Cleanup unconfirmed.",
             ));
         }
-        stream.write_all(scan()?.as_bytes())?;
+        stream.write_all(inventory()?.as_bytes())?;
     }
     writeln!(output, "Lane session routes removed.")
 }
@@ -145,11 +165,14 @@ fn connect(request: &str) -> io::Result<()> {
 
 pub fn run(args: &[OsString]) -> ExitCode {
     let apps = args.first().is_some_and(|arg| arg == "--apps");
-    let Some(request) = frame(&args[usize::from(apps)..]) else {
-        eprintln!("Usage: lane routing-session [--apps] IFACE [SECOND_IFACE]");
+    let guarded = args.first().is_some_and(|arg| arg == "--guard");
+    let Some(request) = frame(&args[usize::from(apps || guarded)..]) else {
+        eprintln!("Usage: lane routing-session [--apps|--guard] IFACE [SECOND_IFACE]");
         return ExitCode::from(2);
     };
-    let request = if apps {
+    let request = if guarded {
+        request.replacen("v1 lease ", "v4 guard ", 1)
+    } else if apps {
         request.replacen("v1 lease ", "v3 apps ", 1)
     } else {
         request
@@ -166,6 +189,23 @@ pub fn run(args: &[OsString]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn guarded_scan_failure_keeps_controller_alive() -> io::Result<()> {
+        let (client, mut server) = UnixStream::pair()?;
+        server.write_all(b"v4 snapshot\nv4 active\nv4 snapshot\nv4 restored\n")?;
+        let mut initial = true;
+        exchange(client, "v4 guard eth0\n", Vec::new(), || {
+            if std::mem::take(&mut initial) {
+                Err(io::Error::other("discovery unavailable"))
+            } else {
+                Ok("[[23,42,2,1,0]]\n".into())
+            }
+        })?;
+        let mut sent = String::new();
+        server.read_to_string(&mut sent)?;
+        assert_eq!(sent, "v4 guard eth0\n[]\n[[23,42,2,1,0]]\n");
+        Ok(())
+    }
     #[test]
     fn application_session_needs_matching_confirmation() -> io::Result<()> {
         assert!(start_ticks(&std::fs::read("/proc/self/stat")?).is_some());

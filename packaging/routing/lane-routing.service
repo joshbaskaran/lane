@@ -1,5 +1,5 @@
 [Unit]
-Description=Lane temporary routing session
+Description=Lane foreground routing session
 Requires=lane-routing.socket
 After=lane-routing.socket polkit.service
 PartOf=lane-routing.socket
@@ -8,7 +8,6 @@ PartOf=lane-routing.socket
 Type=exec
 ExecStart=/usr/bin/python3 -IS /usr/libexec/lane-routing/helper.py serve
 ExecStopPost=/usr/bin/python3 -IS /usr/libexec/lane-routing/helper.py rollback
-RuntimeMaxSec=135s
 TimeoutStopSec=60s
 RuntimeDirectory=lane-routing lane-routing-status
 RuntimeDirectoryMode=0700

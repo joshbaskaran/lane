@@ -145,12 +145,14 @@ def classify(lease, rows, live=False):
         if key is None:
             if live:
                 lease['unsupported'] += 1
-            if mode == 2:
+            if mode == 2 and 'guard' not in lease:
                 raise ValueError('Override lacks a dedicated desktop scope')
             continue
         choice = (v4, v6) if mode else None
         if groups.setdefault(key, choice) != choice:
-            raise ValueError('Conflicting assignments in shared application scope')
+            if 'guard' not in lease:
+                raise ValueError('Conflicting assignments in shared application scope')
+            groups[key] = None
     assigned = {k: v for k, v in groups.items() if v is not None}
     if not assigned and not live:
         raise ValueError('No assigned application scopes')
@@ -160,6 +162,11 @@ def classify(lease, rows, live=False):
 def nft(script):
     return subprocess.run(['/usr/bin/nft', '-j', '-f', '-'], env=ENV, input=script.encode(),
                           capture_output=True, timeout=5, check=True).stdout
+
+
+def desktop_slice(uid):
+    path = f'user.slice/user-{uid}.slice/user@{uid}.service/app.slice'
+    return path, (Path('/sys/fs/cgroup')/path).stat().st_ino
 
 
 def attach(lease, groups, refresh=False):
@@ -181,6 +188,15 @@ def attach(lease, groups, refresh=False):
                          f'meta nfproto ipv{family[1]} meta l4proto {{ tcp, udp }} '
                          f'fib daddr type unicast socket cgroupv2 level {path.count("/")+1} '
                          f'"{path}" counter {action}')
+    if 'guard' in lease:
+        path, inode = lease['guard']
+        if (Path('/sys/fs/cgroup')/path).stat().st_ino != inode:
+            raise ValueError('Desktop slice changed')
+        # An explicit assignment returns above. Cover new and unsupported
+        # descendants from their first packet, including foreign marks.
+        rules.append(f'add rule {table} classify meta skuid {uid} '
+                     f'meta l4proto {{ tcp, udp }} fib daddr type != local '
+                     f'socket cgroupv2 level {path.count("/")+1} "{path}" counter drop')
     for family, _, mark, _, index, _ in lease['rows']:
         if refresh or family != '-4':
             continue
@@ -292,27 +308,48 @@ REFRESH_MS = 2000
 
 
 def snapshot(conn, lease, deadline):
-    conn.sendall(b'v3 snapshot\n')
+    guarded = 'guard' in lease
+    if guarded and lease['guard'] != desktop_slice(lease['uid']):
+        raise ValueError('Desktop slice replaced')
+    conn.sendall(b'v4 snapshot\n' if guarded else b'v3 snapshot\n')
     rows = json.loads(receive(conn, min(deadline, time.monotonic()+3)))
-    check_indices(lease)
     lease['unsupported'] = 0
-    return classify(lease, rows, live=True)
+    try:
+        check_indices(lease)
+        return classify(lease, rows, live=True)
+    except (ValueError, OSError):
+        if not guarded:
+            raise
+        # A bad inventory cannot release the desktop guard.
+        return {}
+
+
+def replace_groups(lease, groups):
+    try:
+        attach(lease, groups, refresh=True)
+        return groups
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        if 'guard' not in lease or not groups:
+            raise
+        # A short-lived app may disappear between inventory and nft commit.
+        # Keep the parent guard while awaiting a fresh inventory.
+        attach(lease, {}, refresh=True)
+        return {}
 
 
 def follow(conn, watch, lease, groups, deadline):
     while True:
-        remaining = math.ceil((deadline-time.monotonic())*1000)
+        remaining = REFRESH_MS if deadline is None else math.ceil((deadline-time.monotonic())*1000)
         if remaining <= 0 or watch.poll(min(REFRESH_MS, remaining)):
             return
-        if deadline-time.monotonic() < 3:
+        if deadline is not None and deadline-time.monotonic() < 3:
             watch.poll(max(0, math.ceil((deadline-time.monotonic())*1000)))
             return
-        updated = snapshot(conn, lease, deadline)
-        if watch.poll(0) or time.monotonic() >= deadline:
+        updated = snapshot(conn, lease, deadline or time.monotonic()+3)
+        if watch.poll(0) or (deadline is not None and time.monotonic() >= deadline):
             return
         if updated != groups:
-            attach(lease, updated, refresh=True)
-            groups = updated
+            groups = replace_groups(lease, updated)
         publish(lease, groups)
 
 
@@ -331,7 +368,8 @@ def serve(conn):
         header, sep, payload = request[:-1].decode('ascii').partition('|')
         fields = header.split(' ')
         apps = fields[:2] == ['v2', 'apps']
-        live = fields[:2] == ['v3', 'apps'] and not sep
+        guarded = fields[:2] == ['v4', 'guard'] and not sep
+        live = guarded or (fields[:2] == ['v3', 'apps'] and not sep)
         if apps and sep:
             rows = json.loads(payload)
         elif not live and (sep or fields[:2] != ['v1', 'lease']):
@@ -343,7 +381,10 @@ def serve(conn):
             return
         lease = plan(uid, names)
         groups = None
-        if live:
+        if guarded:
+            authorize(pid, uid, names, 'org.lane.routing.guard')
+            groups = {}
+        elif live:
             authorize(pid, uid, names, 'org.lane.routing.applications')
             if watch.poll(0):
                 return
@@ -359,11 +400,20 @@ def serve(conn):
         if watch.poll(0) or lease != plan(uid, names) or watch.poll(0):
             return
         try:
+            if guarded:
+                lease['guard'] = desktop_slice(uid)
             installed = apply(lease, groups)
-            if live:
+            if guarded:
+                groups = snapshot(conn, installed, time.monotonic()+3)
+                if watch.poll(0):
+                    return
+                if groups:
+                    groups = replace_groups(installed, groups)
+                publish(installed, groups)
+            elif live:
                 installed['unsupported'] = unsupported
                 publish(installed, groups)
-            deadline = time.monotonic() + SESSION_MS/1000
+            deadline = None if guarded else time.monotonic() + SESSION_MS/1000
             conn.sendall(version + b' active\n')
             if live:
                 follow(conn, watch, installed, groups, deadline)

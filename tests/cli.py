@@ -35,6 +35,7 @@ with tempfile.TemporaryDirectory() as directory:
     run('policy', '--bad', expected=2)
     run('routing-session', 'lo', expected=2)
     run('routing-session', '--apps', expected=2)
+    run('routing-session', '--guard', expected=2)
     run('routing-session', '--apps', 'test0', 'test0', expected=2)
     run('routing-session', 'test0', 'test0', expected=2)
     run('daemon', '--json', expected=2)
