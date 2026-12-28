@@ -31,15 +31,19 @@ fn steam_scope(cgroup: &str) -> Option<u32> {
     let mut ids = unified.split('/').filter_map(|part| {
         let unit = part.strip_prefix("app-steam-")?.strip_suffix(".scope")?;
         // app-steam-<number>.scope may identify a launcher instance, not a game.
-        let value = unit.strip_prefix("gameid-")?;
-        app_id(value)
+        if let Some(id) = unit.strip_prefix("gameid-") {
+            return app_id(id);
+        }
+        let (id, instance) = unit.strip_prefix("app")?.split_once('-')?;
+        app_id(instance)?;
+        app_id(id)
     });
     let id = ids.next()?;
     ids.all(|other| other == id).then_some(id)
 }
 
 fn wine_image(maps: &str, scope: Option<u32>) -> Option<Identity> {
-    let mut image = None;
+    let mut images = std::collections::BTreeSet::new();
     let mut prefix = None;
     for line in maps.lines() {
         let Some((fields, path)) = line.split_once('/') else {
@@ -47,38 +51,39 @@ fn wine_image(maps: &str, scope: Option<u32>) -> Option<Identity> {
         };
         let mut columns = fields.split_ascii_whitespace();
         let perms = columns.nth(1)?;
-        if columns.nth(2)? == "0" {
+        let offset = columns.next()?;
+        if columns.nth(1)? == "0" {
             continue;
         }
         let path = format!("/{path}");
         if let Some((_, rest)) = path.split_once("/steamapps/compatdata/")
             && let Some((id, _)) = rest.split_once("/pfx/")
+            && id != "0"
         {
             let id = app_id(id)?;
             if prefix.replace(id).is_some_and(|old| old != id) {
                 return None;
             }
         }
-        if !perms.contains('x') || !path.to_ascii_lowercase().ends_with(".exe") {
-            continue;
+        // Some Proton loaders retain only the file-backed PE header.
+        if (perms.contains('x') || (perms == "r--p" && offset == "00000000"))
+            && path.to_ascii_lowercase().ends_with(".exe")
+        {
+            images.insert(path);
         }
-        if image.as_ref().is_some_and(|old| old != &path) {
-            return None;
-        }
-        image = Some(path);
     }
-    let image = image?;
     if let (Some(a), Some(b)) = (scope, prefix)
         && a != b
     {
         return None;
     }
-    Some(
-        scope
-            .or(prefix)
-            .map(Identity::Steam)
-            .unwrap_or_else(|| Identity::Wine(image.into())),
-    )
+    if let Some(id) = scope.or(prefix) {
+        return Some(Identity::Steam(id));
+    }
+    if images.len() != 1 {
+        return None;
+    }
+    images.pop_first().map(|path| Identity::Wine(path.into()))
 }
 
 pub(super) fn identify(dir: &Path, exe: &Path, cgroup: &str) -> Option<Identity> {
@@ -97,7 +102,7 @@ pub(super) fn identify(dir: &Path, exe: &Path, cgroup: &str) -> Option<Identity>
             }
             wine_image(&maps, scope)
         }
-        "steam" | "steamwebhelper" | "wineserver" | "wineserver64" => None,
+        "steam" | "steamwebhelper" => None,
         _ => scope.map(Identity::Steam),
     }
 }
@@ -120,7 +125,13 @@ mod tests {
             steam_scope("0::/app-steam-gameid-238960.scope/sub"),
             Some(238960)
         );
+        assert_eq!(
+            steam_scope("0::/app.slice/app-steam-app238960-35615.scope"),
+            Some(238960)
+        );
         for name in [
+            "app-steam-app238960-bad.scope",
+            "app-steam-app0-123.scope",
             "app-steam-238960.scope",
             "app-steam-gameid-0.scope",
             "app-steam-12-other.scope",
@@ -133,6 +144,22 @@ mod tests {
     #[test]
     fn wine_uses_unique_mapped_image_and_proton_prefix() {
         let a = "1000-2000 r-xp 0 08:00 11 /games/One/Game Client.exe";
+        let header = "1000-2000 r--p 00000000 00:25 123 /Game/PathOfExileSteam.exe";
+        assert_eq!(
+            wine_image(header, Some(238960)),
+            Some(Identity::Steam(238960))
+        );
+        assert_eq!(
+            wine_image(header, None),
+            Some(Identity::Wine("/Game/PathOfExileSteam.exe".into()))
+        );
+        let zero = header.replace("/Game/", "/steamapps/compatdata/0/pfx/Game/");
+        assert_eq!(
+            wine_image(&zero, None),
+            Some(Identity::Wine(
+                "/steamapps/compatdata/0/pfx/Game/PathOfExileSteam.exe".into()
+            ))
+        );
         let b = a.replace("One", "Two");
         assert_ne!(wine_image(a, None), wine_image(&b, None));
         assert_eq!(wine_image(&format!("{a}\n{b}"), None), None);

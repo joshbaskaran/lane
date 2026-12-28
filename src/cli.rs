@@ -12,17 +12,20 @@ pub const HELP: &str = "Usage: lane [--demo | --live | --tray | COMMAND [--json]
   status         Check the current user's service
   networks       List service interfaces
   applications   List running application groups from the service
-  --json         Supported by doctor, usage, status, networks and applications
+  identify       Inspect current application groups directly without the daemon
+  --json         Supported by doctor, usage, status, networks, applications and identify
   launch IFACE [--backup IFACE | --fallback] -- /absolute/program [ARGS...]
                  Start a new process on one network (experimental)
   validate-routing  Test policy routing in a disposable network namespace";
 
 pub fn options(command: &str, tail: &[std::ffi::OsString]) -> Option<bool> {
     match command {
-        "doctor" | "usage" | "status" | "networks" | "applications" if tail == ["--json"] => {
+        "doctor" | "usage" | "status" | "networks" | "applications" | "identify"
+            if tail == ["--json"] =>
+        {
             Some(true)
         }
-        "doctor" | "usage" | "status" | "networks" | "applications" | "daemon"
+        "doctor" | "usage" | "status" | "networks" | "applications" | "identify" | "daemon"
         | "validate-routing"
             if tail.is_empty() =>
         {
@@ -41,7 +44,10 @@ pub fn run(command: &str, json: bool) -> ExitCode {
     match execute(command, json) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            if matches!(command, "daemon" | "validate-routing" | "doctor" | "usage") {
+            if matches!(
+                command,
+                "daemon" | "validate-routing" | "identify" | "doctor" | "usage"
+            ) {
                 eprintln!("Lane: {e}");
             } else {
                 eprintln!(
@@ -149,10 +155,13 @@ fn execute(command: &str, json: bool) -> io::Result<()> {
             }
             Ok(())
         }
-        "applications" => {
-            let apps: Vec<_> = ipc::snapshot()?
-                .apps
-                .map_err(io::Error::other)?
+        "applications" | "identify" => {
+            let inventory = if command == "identify" {
+                crate::discovery::applications::Catalog::load().running()?
+            } else {
+                ipc::snapshot()?.apps.map_err(io::Error::other)?
+            };
+            let apps: Vec<_> = inventory
                 .into_iter()
                 .filter(|a| !a.pids.is_empty())
                 .collect();

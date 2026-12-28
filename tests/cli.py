@@ -24,6 +24,9 @@ with tempfile.TemporaryDirectory() as directory:
     version = tomllib.loads(Path('Cargo.toml').read_text())['package']['version']
     assert run('--version').strip() == f'Lane {version}'
     assert '--tray' in run('--help')
+    groups = json.loads(run('identify', '--json'))
+    assert any(os.getpid() in app['pids'] for app in groups)
+    run('identify', '--bad', expected=2)
     run('daemon', '--json', expected=2)
     run('usage', '--invalid', expected=2)
     assert json.loads(run('usage', '--json')) == []
