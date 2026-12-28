@@ -43,6 +43,8 @@ Run `cargo run --locked -- --live` or choose **This device** in the demo sidebar
 
 Expand a running application and click **Check connections** for a one-time count of connected TCP and UDP sockets by source interface. The snapshot compares each source with the saved primary. A difference can be expected on a backup link. This uses iproute2 ss locally. Unconnected sockets, ambiguous owners and sources without a unique interface match are omitted. Addresses are not saved. A source match does not prove which interface carried a packet.
 
+Discovery v2 recognizes Steam game launch entries, distinct Wine images, Proton compatibility prefixes and browser helpers in recognized desktop scopes. Update the client and discovery daemon together. These groupings are for inventory and launch preferences only. The privileged helper runs exclusively in the isolated lab.
+
 Default route entries do not guarantee internet connectivity or identify the actual route of an application. Traffic crossing a tunnel may also appear on its underlying interface. Discovery is best effort. Launchers, shared interpreters, games, containers and Wine or Proton applications can be grouped incorrectly or appear separately. Inspecting the inventory never starts a launch.
 
 ## Preview app assignments and check Linux routing

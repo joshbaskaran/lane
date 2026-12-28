@@ -236,7 +236,12 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
     let lab = Lab::enter()?;
     lab.setup()?;
     let parent = std::os::unix::fs::MetadataExt::ino(&fs::metadata("/proc/self/ns/net")?);
-    for family in ["4", "6"] {
+    for (family, mode) in [
+        ("4", "normal"),
+        ("6", "normal"),
+        ("4", "disconnect"),
+        ("6", "disconnect"),
+    ] {
         let result = Command::new("/usr/bin/timeout")
             .env_clear()
             .args([
@@ -250,11 +255,12 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
                 include_str!("validation/shared.py"),
                 &parent.to_string(),
                 family,
+                mode,
             ])
             .output()?;
         if !result.status.success() {
             return Err(fail(format!(
-                "Shared desktop lab ({}): {}",
+                "Shared desktop lab (IPv{family}, {mode}, {}): {}",
                 result.status,
                 String::from_utf8_lossy(&result.stderr)
             )));
@@ -267,6 +273,10 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
     writeln!(
         out,
         "PASS  Shared desktop · concurrent packets, shared descriptors, port reuse and controller loss"
+    )?;
+    writeln!(
+        out,
+        "PASS  Routing helper · capability limits, sender checks, request validation and controller disconnect"
     )?;
     writeln!(out, "PASS  Disposable namespace · two dummy links")?;
     clients::run()?;

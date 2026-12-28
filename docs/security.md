@@ -19,3 +19,9 @@ Release review requires checking the pinned dependency set, rerunning the isolat
 Diagnostics has independent consent. The rolling SQLite journal uses the same private file policy as usage history. It stores UTC seconds, event categories, executable basenames and link names. It never ingests stdout, stderr, argument lists or traffic contents. A database trigger bounds the journal to 500 rows. Dropping a log entry is preferable to failing a launch.
 
 The JSON export uses a closed set of event categories and report-local aliases. It includes relative timing, version, architecture and static setup checks. Timing and event patterns can still be sensitive. The GUI creates owner-only files without overwriting an existing report. Exports are independent of journal deletion and uninstallation. CLI output redirection uses the shell's permissions.
+
+## M13 helper boundary
+
+Only the isolated validator starts the shared network helper. The controller and helper use a private Unix seqpacket pair. Per-message kernel credentials must match the original controller PID, UID and GID. The helper accepts fixed fixture operations only. Unknown versions, oversized messages, invalid state transitions and a second process using the same endpoint are tested. Both processes set no-new-privileges and verify capability sets before starting. Only the helper keeps network administration in the disposable user namespace. It opens the packet queue after the split.
+
+The test policy uses two fixed executable paths. Steam scope names, mapped image paths and desktop metadata remain untrusted inventory hints. No policy is accepted from discovery or the UI. A host backend still requires independent authorization, stable kernel socket ownership, a reviewed policy format, and crash recovery outside the fixture.

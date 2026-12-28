@@ -22,3 +22,5 @@ The interface, nft table and resolver mounts live inside the launch namespaces a
 ## M13 shared desktop lab
 
 Run only through Lane’s isolated validator. Each address family gets a new network and PID namespace inside the lab. On success the fixture deletes its own nftables table, routing rules and table routes, then confirms a fresh socket uses the original synthetic route. On failure, exiting the namespace init process terminates both synthetic clients and releases the namespace. No host cleanup commands are needed. The saved GUI preferences have no authority over the workstation. Use **Off** for the default and **Remove draft** for each remaining exception to clear them.
+
+The shared lab helper has no installed unit or public socket. The namespace init process holds only CAP_NET_ADMIN in the disposable user namespace. On controller disconnect it closes the listener, checks that the test packet cannot leave, and exits without removing the protective rule early. Normal rollback is an explicit final step after the queue closes. A timeout or helper failure ends the PID namespace. Never install this fixture as a system service.
