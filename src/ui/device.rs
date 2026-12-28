@@ -641,9 +641,11 @@ impl Render for Device {
                     ),
             )
             .child(div().mt_1().text_color(rgb(MUTED)).child(if self.tray {
-                "Tray active   ·   Close to keep Lane in the tray   ·   Quit from the tray menu"
+                "Tray active   ·   Close to keep Lane in the tray   ·   Quit from the tray menu".to_owned()
             } else {
-                "Live inventory   ·   Rootless launches   ·   Host routes unchanged"
+                enforcement::status().unwrap_or_else(|| {
+                    "Live inventory   ·   Rootless launches   ·   Desktop routing controls in Networks".into()
+                })
             }))
             .when(self.show_connection, |d| {
                 d.child(
