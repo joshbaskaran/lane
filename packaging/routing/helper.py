@@ -2,6 +2,7 @@
 import fcntl
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ import stat
 import struct
 import subprocess
 import sys
+import time
 
 STATE = Path('/run/lane-routing')
 ACTION = 'org.lane.routing.lease'
@@ -120,8 +122,8 @@ def scope(uid, pid, ticks):
     return result
 
 
-def classify(lease, rows):
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 512:
+def classify(lease, rows, live=False):
+    if not isinstance(rows, list) or len(rows) > 512:
         raise ValueError('Invalid inventory')
     links = {r[4] for r in lease['rows']}
     groups = {}
@@ -133,7 +135,12 @@ def classify(lease, rows):
         if (pid <= 1 or not ticks or mode > 2 or (not mode and (v4 or v6))
                 or not {v4, v6} <= links | {0}):
             raise ValueError('Invalid application selection')
-        key = scope(lease['uid'], pid, ticks)
+        try:
+            key = scope(lease['uid'], pid, ticks)
+        except (FileNotFoundError, ProcessLookupError):
+            if live and not Path(f'/proc/{pid}').exists():
+                continue
+            raise
         if key is None:
             if mode == 2:
                 raise ValueError('Override lacks a dedicated desktop scope')
@@ -142,7 +149,7 @@ def classify(lease, rows):
         if groups.setdefault(key, choice) != choice:
             raise ValueError('Conflicting assignments in shared application scope')
     assigned = {k: v for k, v in groups.items() if v is not None}
-    if not assigned:
+    if not assigned and not live:
         raise ValueError('No assigned application scopes')
     return assigned
 
@@ -152,12 +159,14 @@ def nft(script):
                           capture_output=True, timeout=5, check=True).stdout
 
 
-def attach(lease, groups):
+def attach(lease, groups, refresh=False):
     table = 'inet ' + lease['classifier']
     uid = lease['uid']
     rules = [f'create table {table}',
              f'add chain {table} classify {{ type route hook output priority mangle; }}',
              f'add chain {table} source {{ type nat hook postrouting priority srcnat; }}']
+    if refresh:
+        rules = [f'flush chain {table} classify']
     for (path, inode), choices in groups.items():
         if (Path('/sys/fs/cgroup')/path).stat().st_ino != inode:
             raise ValueError('Scope replaced')
@@ -170,7 +179,7 @@ def attach(lease, groups):
                          f'fib daddr type unicast socket cgroupv2 level {path.count("/")+1} '
                          f'"{path}" counter {action}')
     for family, _, mark, _, index, _ in lease['rows']:
-        if family != '-4':
+        if refresh or family != '-4':
             continue
         rules.append(f'add rule {table} source meta skuid {uid} meta mark {mark} '
                      f'meta oif {index} counter masquerade')
@@ -215,7 +224,7 @@ def rollback():
 def apply(lease, groups=None):
     if (STATE/'lease.json').exists():
         raise ValueError('Recovery required')
-    if groups:
+    if groups is not None:
         base = secrets.randbits(30) << 1 | 0x80000000
         marks = {m: hex(base + n) for n, (_, m) in enumerate(SLOTS)}
         rows = [[f, t, marks[m], *rest] for f, t, m, *rest in lease['rows']]
@@ -230,8 +239,9 @@ def apply(lease, groups=None):
         check_indices(lease)
         ip(family, kind, 'add', *args)
     check_indices(lease)
-    if groups:
+    if groups is not None:
         attach(lease, groups)
+    return lease
 
 
 def authorize(pid, uid, names, action=ACTION):
@@ -247,6 +257,49 @@ def desktop_user(pid, uid):
         raise ValueError("Expected a desktop user")
 
 
+def receive(conn, deadline):
+    request = bytearray()
+    while b'\n' not in request and len(request) < 32768:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('Inventory timeout')
+        conn.settimeout(remaining)
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        request.extend(chunk)
+    if not request.endswith(b'\n') or request.count(b'\n') != 1 or len(request) >= 32768:
+        raise ValueError('Invalid frame')
+    conn.settimeout(3)
+    return request
+
+
+REFRESH_MS = 2000
+
+
+def snapshot(conn, lease, deadline):
+    conn.sendall(b'v3 snapshot\n')
+    rows = json.loads(receive(conn, min(deadline, time.monotonic()+3)))
+    check_indices(lease)
+    return classify(lease, rows, live=True)
+
+
+def follow(conn, watch, lease, groups, deadline):
+    while True:
+        remaining = math.ceil((deadline-time.monotonic())*1000)
+        if remaining <= 0 or watch.poll(min(REFRESH_MS, remaining)):
+            return
+        if deadline-time.monotonic() < 3:
+            watch.poll(max(0, math.ceil((deadline-time.monotonic())*1000)))
+            return
+        updated = snapshot(conn, lease, deadline)
+        if watch.poll(0) or time.monotonic() >= deadline:
+            return
+        if updated != groups:
+            attach(lease, updated, refresh=True)
+            groups = updated
+
+
 def serve(conn):
     pid, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     desktop_user(pid, uid)
@@ -258,20 +311,14 @@ def serve(conn):
         watch.register(peer, select.POLLIN)
         watch.register(conn, select.POLLIN)
         conn.settimeout(3)
-        request = bytearray()
-        while b'\n' not in request and len(request) < 32768:
-            chunk = conn.recv(4096)
-            if not chunk:
-                break
-            request.extend(chunk)
-        if not request.endswith(b'\n') or request.count(b'\n') != 1 or len(request) >= 32768:
-            raise ValueError('Invalid frame')
+        request = receive(conn, time.monotonic()+3)
         header, sep, payload = request[:-1].decode('ascii').partition('|')
         fields = header.split(' ')
         apps = fields[:2] == ['v2', 'apps']
+        live = fields[:2] == ['v3', 'apps'] and not sep
         if apps and sep:
             rows = json.loads(payload)
-        elif sep or fields[:2] != ['v1', 'lease']:
+        elif not live and (sep or fields[:2] != ['v1', 'lease']):
             raise ValueError('Unknown operation')
         version = fields[0].encode()
         names = fields[2:]
@@ -280,7 +327,12 @@ def serve(conn):
             return
         lease = plan(uid, names)
         groups = None
-        if apps:
+        if live:
+            authorize(pid, uid, names, 'org.lane.routing.applications')
+            if watch.poll(0):
+                return
+            groups = snapshot(conn, lease, time.monotonic()+3)
+        elif apps:
             groups = classify(lease, rows)
             authorize(pid, uid, names, 'org.lane.routing.applications')
             if groups != classify(lease, rows):
@@ -290,10 +342,13 @@ def serve(conn):
         if watch.poll(0) or lease != plan(uid, names) or watch.poll(0):
             return
         try:
-            apply(lease, groups)
+            installed = apply(lease, groups)
+            deadline = time.monotonic() + SESSION_MS/1000
             conn.sendall(version + b' active\n')
-            # EOF, process death, any further input or the hard timeout ends it.
-            watch.poll(SESSION_MS)
+            if live:
+                follow(conn, watch, installed, groups, deadline)
+            else:
+                watch.poll(SESSION_MS)
         finally:
             rollback()
         try:

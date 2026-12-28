@@ -191,7 +191,9 @@ assert helper.app_path(1000, app + '/worker') == app
 assert helper.app_path(1001, app) is None
 assert helper.app_path(1000, prefix + 'app-x";.scope') is None
 # The disposable network namespace inherits the test runner's real cgroup.
-path = 'user.slice'
+inherited = next(s[4:] for s in Path("/proc/self/cgroup").read_text().splitlines() if s.startswith("0::/"))
+host_uid = int(Path("/proc/self/uid_map").read_text().split()[1])
+path = helper.app_path(host_uid, inherited) or "user.slice"
 fixture = (path, (Path('/sys/fs/cgroup')/path).stat().st_ino)
 index = socket.if_nametoindex(names[1])
 row = [123, 10, 2, index, 0]
@@ -243,3 +245,64 @@ helper.rollback()
 tables = helper.nft('list tables\n')
 assert b'observer' in tables and b'lane_apps_' not in tables and state() == baseline
 print('PASS  ordinary TCP and UDP egress and source, IPv6 block, shared scope conflict and recovery')
+
+# Each next snapshot request is a barrier for the preceding atomic replacement.
+left, right = socket.socketpair()
+pid = os.fork()
+if not pid:
+    right.close()
+    helper.REFRESH_MS = 50
+    with patch.object(helper, 'scope', return_value=fixture), patch.object(helper, 'authorize') as auth:
+        helper.serve(left)
+        auth.assert_called_once()
+    os._exit(0)
+left.close()
+with right, right.makefile('rb') as replies:
+    right.settimeout(5)
+    right.sendall(b'v3 apps test-a test-b\n')
+    assert replies.readline() == b'v3 snapshot\n'
+    right.sendall(b'[]\n')
+    assert replies.readline() == b'v3 active\n'
+    assert replies.readline() == b'v3 snapshot\n'
+    primary = [123, 10, 1, socket.if_nametoindex(names[0]), 0]
+    for port, (rows, packets) in enumerate([([row], 3), ([primary], 3), ([row], 4), ([], 4)], 9100):
+        right.sendall(json.dumps(rows).encode() + b'\n')
+        assert replies.readline() == b'v3 snapshot\n'
+        with socket.socket(type=socket.SOCK_DGRAM) as udp:
+            udp.sendto(b'live', ('203.0.113.8', port))
+        observed = json.loads(helper.nft('list table inet observer\n'))['nftables']
+        assert observed[-1]['rule']['expr'][-1]['counter']['packets'] == packets
+    right.sendall(b'[]\n')
+    assert replies.readline() == b'v3 snapshot\n'
+    right.sendall(b'[]\n')
+    right.shutdown(socket.SHUT_WR)
+    assert replies.readline() == b'v3 restored\n'
+assert os.waitpid(pid, 0)[1] == 0 and state() == baseline
+assert b'lane_apps_' not in helper.nft('list tables\n')
+print('PASS  live discovery, reassignment, removal and cleanup under one authorization')
+
+left, right = socket.socketpair()
+pid = os.fork()
+if not pid:
+    right.close()
+    helper.REFRESH_MS = 50
+    with patch.object(helper, 'scope', return_value=fixture), patch.object(helper, 'authorize'):
+        try:
+            helper.serve(left)
+        except ValueError as error:
+            assert 'Invalid application selection' in str(error)
+            os._exit(0)
+    os._exit(1)
+left.close()
+with right, right.makefile('rb') as replies:
+    right.settimeout(5)
+    right.sendall(b'v3 apps test-a test-b\n')
+    assert replies.readline() == b'v3 snapshot\n'
+    right.sendall(json.dumps([row]).encode() + b'\n')
+    assert replies.readline() == b'v3 active\n'
+    assert replies.readline() == b'v3 snapshot\n'
+    right.sendall(b'[[123,10,2,999,0]]\n')
+    assert replies.readline() == b''
+assert os.waitpid(pid, 0)[1] == 0 and state() == baseline
+assert b'lane_apps_' not in helper.nft('list tables\n')
+print('PASS  unauthorized link in a live update ends the lease and restores routing')
