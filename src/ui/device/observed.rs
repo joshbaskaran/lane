@@ -1,6 +1,6 @@
 //! A manual snapshot of local socket addresses, never a claim about packet egress.
 use super::*;
-use std::{collections::BTreeSet, net::IpAddr, process::Command};
+use std::{collections::BTreeMap, net::IpAddr, process::Command};
 
 fn local(line: &str, pids: &[u32]) -> Option<IpAddr> {
     let mut fields = line.split_ascii_whitespace();
@@ -32,71 +32,210 @@ fn local(line: &str, pids: &[u32]) -> Option<IpAddr> {
     (!addr.is_loopback() && !addr.is_unspecified()).then_some(addr)
 }
 
-fn inspect(pids: &[u32], links: Vec<(String, Vec<IpAddr>)>) -> String {
-    let Ok(output) = Command::new("/usr/bin/ss")
+type Counts = BTreeMap<String, [usize; 2]>;
+type Links = Vec<(String, Vec<IpAddr>)>;
+
+pub(super) struct Snapshot {
+    app: Identity,
+    pids: Vec<u32>,
+    result: Result<Counts, &'static str>,
+    sampled: std::time::Instant,
+    interfaces: Vec<(String, Option<u32>)>,
+}
+
+fn summarize(lines: &str, pids: &[u32], links: &Links) -> Counts {
+    let mut counts = Counts::new();
+    for line in lines.lines() {
+        let Some(ip) = local(line, pids) else {
+            continue;
+        };
+        let mut candidates = links.iter().filter(|(_, addrs)| addrs.contains(&ip));
+        if let Some((name, _)) = candidates.next()
+            && candidates.next().is_none()
+        {
+            let udp = line.split_ascii_whitespace().next() == Some("udp");
+            counts.entry(name.clone()).or_default()[usize::from(udp)] += 1;
+        }
+    }
+    counts
+}
+
+fn inspect(
+    app: Identity,
+    pids: Vec<u32>,
+    links: Links,
+    interfaces: Vec<(String, Option<u32>)>,
+) -> Snapshot {
+    let result = match Command::new("/usr/bin/ss")
         .env_clear()
         .arg("-HOnutp")
         .output()
-    else {
-        return "Socket check unavailable · Install iproute2".into();
+    {
+        Ok(output) if output.status.success() => Ok(summarize(
+            &String::from_utf8_lossy(&output.stdout),
+            &pids,
+            &links,
+        )),
+        Ok(_) => Err("Socket check unavailable"),
+        Err(_) => Err("Socket check unavailable · Install iproute2"),
     };
-    if !output.status.success() {
-        return "Socket check unavailable".into();
+    Snapshot {
+        app,
+        pids,
+        result,
+        sampled: std::time::Instant::now(),
+        interfaces,
     }
-    let names: BTreeSet<_> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| local(line, pids))
-        .filter_map(|ip| {
-            let mut candidates = links.iter().filter(|(_, addrs)| addrs.contains(&ip));
-            let name = &candidates.next()?.0;
-            candidates.next().is_none().then_some(name.as_str())
-        })
-        .collect();
-    if names.is_empty() {
-        return "No matching connected sockets visible".into();
-    }
-    format!(
-        "Socket sources · {}",
-        names.into_iter().collect::<Vec<_>>().join(", ")
-    )
 }
 
 impl Device {
     pub(super) fn socket_check(&self, id: &Identity, pids: &[u32], cx: &Context<Self>) -> Div {
         let key = id.clone();
         let processes = pids.to_vec();
-        let label = self
-            .observed
-            .as_ref()
-            .filter(|(k, _)| k == id)
-            .map(|(_, text)| text.clone());
-        div().p_3().mb_2().bg(rgb(PANEL)).rounded_md().text_xs()
-            .child(div().flex().items_center().gap_3()
-                .child(control("inspect-source","Check connections",false).on_click(cx.listener(move |s,_,_,cx|{
-                    if s.scanning {return;}
-                    s.scanning=true;
-                    s.observed=Some((key.clone(),"Checking…".into()));
-                    cx.notify();
-                    let links=s.links.iter().map(|l|(l.info.name.clone(),l.info.addresses.clone())).collect();
-                    let pids=processes.clone();
-                    let target=key.clone();
-                    cx.spawn(async move |weak,cx|{
-                        let result=cx.background_executor().spawn(async move {inspect(&pids,links)}).await;
-                        let _=weak.update(cx,|s,cx|{
-                            s.scanning=false;
-                            s.observed=(s.expanded.as_ref()==Some(&target)).then_some((target,result));
-                            cx.notify();
-                        });
-                    }).detach();
-                })))
-                .when_some(label, |d,text|d.child(div().text_color(rgb(ACCENT)).child(text))))
-            .child(div().mt_2().text_color(rgb(MUTED)).child("Snapshot of connected TCP and UDP sources. VPNs and forwarding can change the outgoing link."))
+        let snapshot = self.observed.as_ref().filter(|s| &s.app == id);
+        let primary = self.plans.read(cx).primary(id);
+        let index = self.plans.read(cx).primary_index(id);
+        let label = if self.scanning {
+            "Checking…"
+        } else if snapshot.is_some() {
+            "Refresh connections"
+        } else {
+            "Check connections"
+        };
+        let button =
+            control("inspect-source", label, false).on_click(cx.listener(move |s, _, _, cx| {
+                if s.scanning {
+                    return;
+                }
+                s.scanning = true;
+                s.observed = None;
+                cx.notify();
+                let links = s
+                    .links
+                    .iter()
+                    .map(|l| (l.info.name.clone(), l.info.addresses.clone()))
+                    .collect();
+                let interfaces = s
+                    .links
+                    .iter()
+                    .map(|l| (l.info.name.clone(), l.info.index))
+                    .collect();
+                let pids = processes.clone();
+                let target = key.clone();
+                cx.spawn(async move |weak, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { inspect(target, pids, links, interfaces) })
+                        .await;
+                    let _ = weak.update(cx, |s, cx| {
+                        s.scanning = false;
+                        s.observed = (s.expanded.as_ref() == Some(&result.app)).then_some(result);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }));
+        let mut panel =
+            div()
+                .p_3()
+                .mb_2()
+                .bg(rgb(PANEL))
+                .rounded_md()
+                .text_xs()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_3()
+                        .child(button)
+                        .when_some(snapshot, |d, s| {
+                            d.child(div().text_color(rgb(MUTED)).child(format!(
+                                "Snapshot · {}s ago",
+                                s.sampled.elapsed().as_secs()
+                            )))
+                        }),
+                );
+        if let Some(sample) = snapshot {
+            let counts = match &sample.result {
+                _ if sample.pids != pids => {
+                    return panel.child(
+                        div()
+                            .mt_2()
+                            .child("Processes changed · Refresh to check again"),
+                    );
+                }
+                Err(message) => return panel.child(div().mt_2().child(*message)),
+                Ok(rows) if rows.is_empty() => {
+                    return panel
+                        .child(div().mt_2().child("No matching connected sockets visible"));
+                }
+                Ok(rows) => rows,
+            };
+            for (name, [tcp, udp]) in counts {
+                let different = primary.is_some_and(|p| p != name);
+                let known = index.is_some()
+                    && sample
+                        .interfaces
+                        .iter()
+                        .any(|(n, i)| n == name && *i == index);
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_3()
+                        .mt_2()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                        .child(format!("{tcp} TCP   ·   {udp} UDP"))
+                        .when_some(primary, |d, p| {
+                            d.child(
+                                div()
+                                    .text_color(rgb(if different {
+                                        0xfbbf24
+                                    } else if known {
+                                        ACCENT
+                                    } else {
+                                        MUTED
+                                    }))
+                                    .child(if different {
+                                        format!("Different from primary · {p}")
+                                    } else if !known {
+                                        "Primary identity unverified".into()
+                                    } else {
+                                        "Matches primary".into()
+                                    }),
+                            )
+                        }),
+                );
+            }
+        }
+        panel.child(div().mt_2().text_color(rgb(MUTED)).child(
+            "Connected socket sources only. VPNs and forwarding can change the outgoing link.",
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::local;
+    use super::{local, summarize};
+    #[test]
+    fn separates_protocols_and_excludes_ambiguous_sources() {
+        let row = "tcp ESTAB 0 0 192.0.2.1:80 203.0.113.1:92 users:((browser,pid=123,fd=4))";
+        let udp = row.replace("tcp", "udp");
+        let wifi = udp.replace("192.0.2.1", "192.0.2.2");
+        let lines = format!("{row}\n{udp}\n{wifi}\n{}", row.replace("123", "321"));
+        let mut links = vec![
+            ("wired".into(), vec!["192.0.2.1".parse().unwrap()]),
+            ("wifi".into(), vec!["192.0.2.2".parse().unwrap()]),
+        ];
+        let counts = summarize(&lines, &[123], &links);
+        assert_eq!(counts["wired"], [1, 1]);
+        assert_eq!(counts["wifi"], [0, 1]);
+        links.push(("bridge".into(), links[0].1.clone()));
+        let counts = summarize(&lines, &[123], &links);
+        assert_eq!(counts.len(), 1);
+        assert_eq!(counts["wifi"], [0, 1]);
+    }
     #[test]
     fn only_selected_unambiguous_sources() {
         let row = "tcp ESTAB 0 0 192.0.2.1:80 203.0.113.1:92 users:((browser,pid=123,fd=4))";

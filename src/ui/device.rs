@@ -60,7 +60,7 @@ pub struct Device {
     usage: usage::Usage,
     installed: bool,
     internal: bool,
-    observed: Option<(Identity, String)>,
+    observed: Option<observed::Snapshot>,
     scanning: bool,
     expanded: Option<Identity>,
     sampled: Option<Duration>,

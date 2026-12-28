@@ -122,6 +122,14 @@ impl Plans {
             .map(|p| p.primary.name.as_str())
             .or_else(|| self.default_link.as_ref().map(|t| t.name.as_str()))
     }
+    pub(super) fn primary_index(&self, key: &Identity) -> Option<u32> {
+        self.drafts
+            .get(key)
+            .map(|plan| &plan.primary)
+            .or(self.default_link.as_ref())
+            .and_then(|target| target.index)
+    }
+
     pub(super) fn overridden(&self, key: &Identity) -> bool {
         self.drafts.contains_key(key)
     }
