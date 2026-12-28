@@ -44,25 +44,22 @@ fn start_ticks(stat: &[u8]) -> Option<u64> {
         .ok()
 }
 
-fn application_frame(header: &str) -> io::Result<String> {
+fn snapshot() -> io::Result<String> {
     let policy = crate::ui::device::Plans::saved_preview()?;
     let mut rows = Vec::new();
     for app in policy.applications {
         let [mode, ipv4, ipv6] = app.session_choice()?;
         for pid in app.pids {
-            let stat = std::fs::read(format!("/proc/{pid}/stat"))?;
+            let stat = match std::fs::read(format!("/proc/{pid}/stat")) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                other => other?,
+            };
             let ticks =
                 start_ticks(&stat).ok_or_else(|| io::Error::other("Invalid process start time"))?;
             rows.push([u64::from(pid), ticks, mode, ipv4, ipv6]);
         }
     }
-    if !rows.iter().any(|row| row[2] != 0) {
-        return Err(io::Error::other(
-            "No running apps have saved network choices.",
-        ));
-    }
-    let links = header.trim_end().trim_start_matches("v1 lease ");
-    let request = format!("v2 apps {links}|{}\n", serde_json::to_string(&rows)?);
+    let request = format!("{}\n", serde_json::to_string(&rows)?);
     if rows.len() > 512 || request.len() >= 32768 {
         return Err(io::Error::other(
             "Too many processes for one routing session.",
@@ -71,23 +68,39 @@ fn application_frame(header: &str) -> io::Result<String> {
     Ok(request)
 }
 
-fn exchange(mut stream: UnixStream, request: &str, mut output: impl Write) -> io::Result<()> {
+fn exchange(
+    mut stream: UnixStream,
+    request: &str,
+    mut output: impl Write,
+    mut scan: impl FnMut() -> io::Result<String>,
+) -> io::Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     stream.set_read_timeout(Some(Duration::from_secs(90)))?;
     stream.write_all(request.as_bytes())?;
-    let apps = request.starts_with("v2 apps ");
-    let version = if apps { "v2" } else { "v1" };
+    let apps = request.starts_with("v3 apps ");
+    let version = if apps { "v3" } else { "v1" };
+    let denied = || {
+        io::Error::other(
+            "Session not confirmed. Check Polkit authorization and lane-routing.service logs.",
+        )
+    };
+    if apps {
+        let mut prompt = [0; 12];
+        stream.read_exact(&mut prompt).map_err(|_| denied())?;
+        if &prompt != b"v3 snapshot\n" {
+            return Err(denied());
+        }
+        stream.write_all(scan()?.as_bytes())?;
+    }
     let mut active = [0; 10];
     if stream.read_exact(&mut active).is_err() || active != format!("{version} active\n").as_bytes()
     {
-        return Err(io::Error::other(
-            "Session not confirmed. Check Polkit authorization and lane-routing.service logs.",
-        ));
+        return Err(denied());
     }
     if apps {
         writeln!(
             output,
-            "Application routing active for eligible scopes for up to 60 seconds. Ctrl+C ends the session."
+            "Application routing follows saved choices for up to 60 seconds. Checking scopes every 2 seconds. Ctrl+C ends the session."
         )?;
     } else {
         writeln!(
@@ -96,13 +109,20 @@ fn exchange(mut stream: UnixStream, request: &str, mut output: impl Write) -> io
         )?;
     }
     output.flush()?;
-    let mut restored = [0; 12];
-    if stream.read_exact(&mut restored).is_err()
-        || restored != format!("{version} restored\n").as_bytes()
-    {
-        return Err(io::Error::other(
+    loop {
+        let mut message = [0; 12];
+        stream.read_exact(&mut message).map_err(|_| io::Error::other(
             "Cleanup unconfirmed. Check lane-routing.service or start lane-routing-rollback.service as administrator.",
-        ));
+        ))?;
+        if message == format!("{version} restored\n").as_bytes() {
+            break;
+        }
+        if !apps || &message != b"v3 snapshot\n" {
+            return Err(io::Error::other(
+                "Unexpected helper response. Cleanup unconfirmed.",
+            ));
+        }
+        stream.write_all(scan()?.as_bytes())?;
     }
     writeln!(output, "Lane session routes removed.")
 }
@@ -120,7 +140,7 @@ fn connect(request: &str) -> io::Result<()> {
     if peer.uid() != 0 {
         return Err(io::Error::other("Expected a root-owned system helper."));
     }
-    exchange(socket, request, io::stdout().lock())
+    exchange(socket, request, io::stdout().lock(), snapshot)
 }
 
 pub fn run(args: &[OsString]) -> ExitCode {
@@ -130,11 +150,11 @@ pub fn run(args: &[OsString]) -> ExitCode {
         return ExitCode::from(2);
     };
     let request = if apps {
-        application_frame(&request)
+        request.replacen("v1 lease ", "v3 apps ", 1)
     } else {
-        Ok(request)
+        request
     };
-    match request.and_then(|line| connect(&line)) {
+    match connect(&request) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Lane: {e}");
@@ -149,13 +169,25 @@ mod tests {
     #[test]
     fn application_session_needs_matching_confirmation() -> io::Result<()> {
         assert!(start_ticks(&std::fs::read("/proc/self/stat")?).is_some());
-        for version in ["v1", "v2"] {
+        for version in ["v1", "v3"] {
             let (client, mut server) = UnixStream::pair()?;
-            server.write_all(format!("{version} active\n{version} restored\n").as_bytes())?;
+            server.write_all(
+                format!("v3 snapshot\n{version} active\nv3 snapshot\n{version} restored\n")
+                    .as_bytes(),
+            )?;
             let mut output = Vec::new();
-            let result = exchange(client, "v2 apps eth0|[[23,42,2,3,0]]\n", &mut output);
-            assert_eq!(result.is_ok(), version == "v2");
-            assert_eq!(output.starts_with(b"Application routing"), version == "v2");
+            let mut count = 0;
+            let result = exchange(client, "v3 apps eth0\n", &mut output, || {
+                count += 1;
+                Ok(format!("[[23,42,2,{count},0]]\n"))
+            });
+            if version == "v3" {
+                let mut sent = String::new();
+                server.read_to_string(&mut sent)?;
+                assert_eq!(sent, "v3 apps eth0\n[[23,42,2,1,0]]\n[[23,42,2,2,0]]\n");
+            }
+            assert_eq!(result.is_ok(), version == "v3");
+            assert_eq!(output.starts_with(b"Application routing"), version == "v3");
         }
         Ok(())
     }
@@ -177,7 +209,7 @@ mod tests {
             server.write_all(reply.as_bytes())?;
             server.shutdown(std::net::Shutdown::Write)?;
             let request = "v1 lease eth0\n";
-            let result = exchange(client, request, Vec::new());
+            let result = exchange(client, request, Vec::new(), snapshot);
             assert_eq!(result.is_ok(), reply.contains("restored"));
             let mut actual = String::new();
             server.read_to_string(&mut actual)?;
