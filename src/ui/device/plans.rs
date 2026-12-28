@@ -1,3 +1,4 @@
+mod preferences;
 mod sessions;
 use super::*;
 use crate::launch::usable;
@@ -8,7 +9,7 @@ use std::{
     process::Command,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Target {
     name: String,
     index: Option<u32>,
@@ -22,7 +23,7 @@ impl From<&Interface> for Target {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Plan {
     name: String,
     primary: Target,
@@ -31,6 +32,8 @@ struct Plan {
 
 #[derive(Default)]
 pub(crate) struct Plans {
+    revision: i64,
+    save_error: bool,
     default_link: Option<Target>,
     drafts: BTreeMap<Identity, Plan>,
     sessions: BTreeMap<Identity, sessions::Session>,
@@ -263,6 +266,7 @@ impl Device {
                     |s, _, _, cx| {
                         s.plans.update(cx, |plans, cx| {
                             plans.set_default(None);
+                            plans.save();
                             cx.notify();
                         });
                     },
@@ -286,6 +290,7 @@ impl Device {
                 cx.listener(move |s, _, _, cx| {
                     s.plans.update(cx, |plans, cx| {
                         plans.set_default(Some(target.clone()));
+                        plans.save();
                         cx.notify();
                     });
                 }),
@@ -299,7 +304,8 @@ impl Device {
             );
         }
         div().p_3().mb_3().rounded_lg().bg(rgb(PANEL)).text_xs().child(row)
-            .child(div().mt_2().text_color(rgb(MUTED)).child("New Lane launches this session · Strict unless overridden per app. Running apps stay on their current network."))
+            .when(self.plans.read(cx).save_error, |d| d.child(div().mt_2().text_color(rgb(0xfbbf24)).child("Preferences unavailable or changed in another window. Reopen Lane to reload before editing.")))
+            .child(div().mt_2().text_color(rgb(MUTED)).child("Lane launches only · System-wide routing is off. Apps opened elsewhere follow Linux routes."))
     }
 
     pub(super) fn editor(&self, key: &Identity, name: &str, cx: &Context<Self>) -> Div {
@@ -307,31 +313,30 @@ impl Device {
         let custom = plans.overridden(key);
         let resolved = plans.effective(key, name);
         let plan = resolved.as_ref();
-        let mut body =
-            div()
-                .p_4()
-                .rounded_lg()
-                .mb_2()
-                .bg(rgb(PANEL))
-                .text_xs()
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .mb_2()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Primary network"),
-                        )
-                        .child(div().text_color(rgb(0xfbbf24)).child(
-                            if !custom && plan.is_some() {
-                                "Following default"
-                            } else {
-                                "Launch settings  ·  Session draft"
-                            },
-                        )),
-                );
+        let mut body = div()
+            .p_4()
+            .rounded_lg()
+            .mb_2()
+            .bg(rgb(PANEL))
+            .text_xs()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .mb_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Primary network"),
+                    )
+                    .child(div().text_color(rgb(0xfbbf24)).child(if plan.is_none() {
+                        "No network selected"
+                    } else if !custom {
+                        "Following default"
+                    } else {
+                        "Lane launch  ·  App override"
+                    })),
+            );
         let mut networks = div().flex().flex_wrap().gap_2();
         let mut targets = vec![];
         for link in &self.links {
@@ -352,7 +357,8 @@ impl Device {
             networks = networks.child(control(("primary", targets.len()), label, active).on_click(
                 cx.listener(move |s, _, _, cx| {
                     s.plans.update(cx, |plans, _| {
-                        plans.assign(id.clone(), title.clone(), target.clone())
+                        plans.assign(id.clone(), title.clone(), target.clone());
+                        plans.save();
                     });
                     cx.notify();
                 }),
@@ -408,6 +414,7 @@ impl Device {
                             }) {
                                 state.review = None;
                                 state.drafts.insert(id.clone(), edited.clone());
+                                state.save();
                             }
                         });
                         cx.notify()
@@ -467,6 +474,7 @@ impl Device {
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.plans.update(cx, |state, _| {
                         state.drafts.remove(&id);
+                        state.save();
                         state.review = None;
                     });
                     cx.notify();
@@ -621,13 +629,9 @@ impl Device {
                     .text_lg()
                     .child(format!("Assignment drafts  ·  {}", plans.count())),
             )
-            .child(
-                div()
-                    .text_color(rgb(MUTED))
-                    .mt_1()
-                    .mb_3()
-                    .child("Editing a draft never changes a running app. Drafts last until you close this window."),
-            );
+            .child(div().text_color(rgb(MUTED)).mt_1().mb_3().child(
+                "Editing a draft never changes a running app. Preferences survive restarts.",
+            ));
         body = body.child(
             control("choose-app", "Choose an application  ›", true)
                 .mb_3()

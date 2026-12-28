@@ -1,3 +1,4 @@
+mod observed;
 mod plans;
 mod setup;
 mod troubleshoot;
@@ -59,6 +60,8 @@ pub struct Device {
     usage: usage::Usage,
     installed: bool,
     internal: bool,
+    observed: Option<(Identity, String)>,
+    scanning: bool,
     expanded: Option<Identity>,
     sampled: Option<Duration>,
     source: Option<Source>,
@@ -73,7 +76,7 @@ pub struct Device {
 
 impl Device {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let plans = cx.new(|_| Plans::default());
+        let plans = cx.new(|_| Plans::load());
         Self::with_plans(window, cx, plans)
     }
 
@@ -130,6 +133,8 @@ impl Device {
             usage: usage::Usage::new(),
             installed: false,
             internal: false,
+            observed: None,
+            scanning: false,
             expanded: None,
             sampled: None,
             source: None,
@@ -483,7 +488,7 @@ impl Device {
                             .when_some(draft, |d, n| {
                                 d.child(div().text_xs().text_color(rgb(0xfbbf24)).child(
                                     if self.plans.read(cx).overridden(&identity) {
-                                        format!("Draft  ·  {n}")
+                                        format!("Override  ·  {n}")
                                     } else {
                                         format!("Default  ·  {n}")
                                     },
@@ -514,11 +519,15 @@ impl Device {
                             )))
                     })
                     .on_click(cx.listener(move |s, _, _, cx| {
+                        s.observed = None;
                         s.expanded = (!active).then(|| identity.clone());
                         cx.notify()
                     })),
             );
             if active {
+                if count > 0 {
+                    body = body.child(self.socket_check(&app.identity, &app.pids, cx));
+                }
                 body = body.child(self.editor(&app.identity, &app.name, cx));
             }
         }
