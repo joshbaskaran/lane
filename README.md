@@ -160,4 +160,4 @@ The private `diagnostics.sqlite3` journal retains the most recent 500 events acr
 
 ## Optional system routing integration
 
-The [separate system package](docs/system-routing.md) is a review build for short, Polkit-authorized marked routing sessions. It is never installed by the preview manager. The ordinary desktop app and discovery service stay unprivileged. The application classifier remains isolated, so this package alone cannot redirect Firefox, Steam or other ordinary launches. Read the [emergency stop procedure](docs/system-routing.md#emergency-stop) before deployment.
+The [separate system package](docs/system-routing.md) is a review build for short, Polkit-authorized routing sessions. It is never installed by the preview manager. The ordinary desktop app and discovery service stay unprivileged. The experimental --apps mode applies saved choices to eligible running application scopes for up to 60 seconds. Testing remains isolated. Read the [emergency stop procedure](docs/system-routing.md#emergency-stop) before deployment.

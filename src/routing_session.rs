@@ -34,23 +34,72 @@ fn frame(args: &[OsString]) -> Option<String> {
     Some(line)
 }
 
+fn start_ticks(stat: &[u8]) -> Option<u64> {
+    let fields = stat.rsplit(|b| *b == b')').next()?;
+    std::str::from_utf8(fields)
+        .ok()?
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
+fn application_frame(header: &str) -> io::Result<String> {
+    let policy = crate::ui::device::Plans::saved_preview()?;
+    let mut rows = Vec::new();
+    for app in policy.applications {
+        let [mode, ipv4, ipv6] = app.session_choice()?;
+        for pid in app.pids {
+            let stat = std::fs::read(format!("/proc/{pid}/stat"))?;
+            let ticks =
+                start_ticks(&stat).ok_or_else(|| io::Error::other("Invalid process start time"))?;
+            rows.push([u64::from(pid), ticks, mode, ipv4, ipv6]);
+        }
+    }
+    if !rows.iter().any(|row| row[2] != 0) {
+        return Err(io::Error::other(
+            "No running apps have saved network choices.",
+        ));
+    }
+    let links = header.trim_end().trim_start_matches("v1 lease ");
+    let request = format!("v2 apps {links}|{}\n", serde_json::to_string(&rows)?);
+    if rows.len() > 512 || request.len() >= 32768 {
+        return Err(io::Error::other(
+            "Too many processes for one routing session.",
+        ));
+    }
+    Ok(request)
+}
+
 fn exchange(mut stream: UnixStream, request: &str, mut output: impl Write) -> io::Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     stream.set_read_timeout(Some(Duration::from_secs(90)))?;
     stream.write_all(request.as_bytes())?;
+    let apps = request.starts_with("v2 apps ");
+    let version = if apps { "v2" } else { "v1" };
     let mut active = [0; 10];
-    if stream.read_exact(&mut active).is_err() || &active != b"v1 active\n" {
+    if stream.read_exact(&mut active).is_err() || active != format!("{version} active\n").as_bytes()
+    {
         return Err(io::Error::other(
             "Session not confirmed. Check Polkit authorization and lane-routing.service logs.",
         ));
     }
-    writeln!(
-        output,
-        "Marked routing active for up to 60 seconds. Ctrl+C ends the session. Ordinary applications are unchanged."
-    )?;
+    if apps {
+        writeln!(
+            output,
+            "Application routing active for eligible scopes for up to 60 seconds. Ctrl+C ends the session."
+        )?;
+    } else {
+        writeln!(
+            output,
+            "Marked routing active for up to 60 seconds. Ctrl+C ends the session. Ordinary applications are unchanged."
+        )?;
+    }
     output.flush()?;
     let mut restored = [0; 12];
-    if stream.read_exact(&mut restored).is_err() || &restored != b"v1 restored\n" {
+    if stream.read_exact(&mut restored).is_err()
+        || restored != format!("{version} restored\n").as_bytes()
+    {
         return Err(io::Error::other(
             "Cleanup unconfirmed. Check lane-routing.service or start lane-routing-rollback.service as administrator.",
         ));
@@ -75,11 +124,17 @@ fn connect(request: &str) -> io::Result<()> {
 }
 
 pub fn run(args: &[OsString]) -> ExitCode {
-    let Some(request) = frame(args) else {
-        eprintln!("Usage: lane routing-session IFACE [SECOND_IFACE]");
+    let apps = args.first().is_some_and(|arg| arg == "--apps");
+    let Some(request) = frame(&args[usize::from(apps)..]) else {
+        eprintln!("Usage: lane routing-session [--apps] IFACE [SECOND_IFACE]");
         return ExitCode::from(2);
     };
-    match connect(&request) {
+    let request = if apps {
+        application_frame(&request)
+    } else {
+        Ok(request)
+    };
+    match request.and_then(|line| connect(&line)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Lane: {e}");
@@ -91,6 +146,19 @@ pub fn run(args: &[OsString]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn application_session_needs_matching_confirmation() -> io::Result<()> {
+        assert!(start_ticks(&std::fs::read("/proc/self/stat")?).is_some());
+        for version in ["v1", "v2"] {
+            let (client, mut server) = UnixStream::pair()?;
+            server.write_all(format!("{version} active\n{version} restored\n").as_bytes())?;
+            let mut output = Vec::new();
+            let result = exchange(client, "v2 apps eth0|[[23,42,2,3,0]]\n", &mut output);
+            assert_eq!(result.is_ok(), version == "v2");
+            assert_eq!(output.starts_with(b"Application routing"), version == "v2");
+        }
+        Ok(())
+    }
     #[test]
     fn allow_only_distinct_interface_names() {
         assert_eq!(

@@ -357,7 +357,7 @@ impl Device {
                     .child(
                         div()
                             .text_color(rgb(MUTED))
-                            .child("Lane launches only · System-wide routing is off."),
+                            .child("Applies to Lane launches · Other apps need a routing session."),
                     ),
             )
     }

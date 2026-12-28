@@ -34,6 +34,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert 'no changes applied' in run('policy')
     run('policy', '--bad', expected=2)
     run('routing-session', 'lo', expected=2)
+    run('routing-session', '--apps', expected=2)
+    run('routing-session', '--apps', 'test0', expected=1)
     run('routing-session', 'test0', 'test0', expected=2)
     run('daemon', '--json', expected=2)
     run('usage', '--invalid', expected=2)

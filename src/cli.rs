@@ -18,6 +18,7 @@ pub const HELP: &str = "Usage: lane [--demo | --live | --tray | COMMAND [--json]
   launch IFACE [--backup IFACE | --fallback] -- /absolute/program [ARGS...]
                  Start a new process on one network (experimental)
   routing-session IFACE [SECOND_IFACE]  Request 60s of marked routing (optional system helper)
+  routing-session --apps IFACE [SECOND_IFACE]  Request 60s for running app scopes (experimental)
   validate-routing  Test policy routing in a disposable network namespace";
 
 pub fn options(command: &str, tail: &[std::ffi::OsString]) -> Option<bool> {

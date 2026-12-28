@@ -29,6 +29,29 @@ pub(crate) enum Outcome {
     Unassigned,
 }
 
+impl Preview {
+    pub(crate) fn session_choice(&self) -> io::Result<[u64; 3]> {
+        let index = |outcome: &Outcome| match outcome {
+            Outcome::Selected(target) => target.index.map(u64::from),
+            Outcome::Blocked | Outcome::Unassigned => Some(0),
+            Outcome::Unknown => None,
+        };
+        let mode = match self.source {
+            "override" => 2,
+            "default" => 1,
+            "none" => 0,
+            _ => return Err(io::Error::other("Unexpected assignment source")),
+        };
+        let unresolved =
+            || io::Error::other("Unresolved network choice. Review lane policy first.");
+        Ok([
+            mode,
+            index(&self.ipv4).ok_or_else(unresolved)?,
+            index(&self.ipv6).ok_or_else(unresolved)?,
+        ])
+    }
+}
+
 impl std::fmt::Display for Outcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
