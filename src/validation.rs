@@ -236,30 +236,33 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
     let lab = Lab::enter()?;
     lab.setup()?;
     let parent = std::os::unix::fs::MetadataExt::ino(&fs::metadata("/proc/self/ns/net")?);
-    let result = Command::new("/usr/bin/timeout")
-        .env_clear()
-        .args([
-            "15",
-            "/usr/bin/unshare",
-            "-npf",
-            "--mount-proc",
-            "/usr/bin/python3",
-            "-IS",
-            "-c",
-            include_str!("validation/shared.py"),
-            &parent.to_string(),
-        ])
-        .output()?;
-    if !result.status.success() {
-        return Err(fail(format!(
-            "Shared desktop lab ({}): {}",
-            result.status,
-            String::from_utf8_lossy(&result.stderr)
-        )));
+    for family in ["4", "6"] {
+        let result = Command::new("/usr/bin/timeout")
+            .env_clear()
+            .args([
+                "15",
+                "/usr/bin/unshare",
+                "-npf",
+                "--mount-proc",
+                "/usr/bin/python3",
+                "-IS",
+                "-c",
+                include_str!("validation/shared.py"),
+                &parent.to_string(),
+                family,
+            ])
+            .output()?;
+        if !result.status.success() {
+            return Err(fail(format!(
+                "Shared desktop lab ({}): {}",
+                result.status,
+                String::from_utf8_lossy(&result.stderr)
+            )));
+        }
     }
     writeln!(
         out,
-        "PASS  Shared desktop · IPv4 TCP and UDP default, executable override, loss and rollback"
+        "PASS  Shared desktop · IPv4 + IPv6 TCP and UDP default, executable override, loss and rollback"
     )?;
     writeln!(out, "PASS  Disposable namespace · two dummy links")?;
     clients::run()?;
