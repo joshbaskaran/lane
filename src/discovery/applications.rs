@@ -1,3 +1,4 @@
+mod runtime;
 use nix::unistd::Uid;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -9,6 +10,8 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Identity {
     Executable(#[serde(with = "path_bytes")] PathBuf),
+    Steam(u32),
+    Wine(#[serde(with = "path_bytes")] PathBuf),
     Flatpak(String),
     Desktop(String),
 }
@@ -16,6 +19,8 @@ impl Identity {
     pub fn label(&self) -> String {
         match self {
             Self::Executable(p) => p.display().to_string(),
+            Self::Wine(p) => format!("Wine · {}", p.display()),
+            Self::Steam(id) => format!("Steam · App ID {id}"),
             Self::Flatpak(id) => format!("Flatpak · {id}"),
             Self::Desktop(id) => id.clone(),
         }
@@ -65,6 +70,9 @@ fn desktop_entry(text: &str, id: &str, paths: &[PathBuf]) -> Option<(Identity, S
         Identity::Desktop(id.to_owned())
     } else {
         let exec = fields.get("Exec").copied().unwrap_or("").trim();
+        if let Some(game) = runtime::steam_entry(exec) {
+            return Some((game, name.to_owned()));
+        }
         let binary = if let Some(rest) = exec.strip_prefix('"') {
             rest.split_once('"')?.0
         } else {
@@ -82,6 +90,9 @@ fn desktop_entry(text: &str, id: &str, paths: &[PathBuf]) -> Option<(Identity, S
                 | "python"
                 | "python3"
                 | "wine"
+                | "wine64"
+                | "wine-preloader"
+                | "wine64-preloader"
                 | "steam"
                 | "xdg-open"
                 | "gio"
@@ -176,10 +187,14 @@ impl Catalog {
             return Some(Identity::Flatpak(id));
         }
         for part in cgroup.split('/').rev() {
-            let Some(scope) = part.trim().strip_suffix(".scope") else {
-                continue;
-            };
-            let Some((prefix, _)) = scope.rsplit_once('-') else {
+            let part = part.trim();
+            let Some(prefix) = part
+                .strip_suffix(".scope")
+                .and_then(|s| s.rsplit_once('-'))
+                .or_else(|| part.strip_suffix(".service")?.rsplit_once('@'))
+                .filter(|(_, instance)| !instance.is_empty())
+                .map(|(name, _)| name)
+            else {
                 continue;
             };
             for launcher in ["app-gnome-", "app-KDE-", "app-"] {
@@ -191,6 +206,15 @@ impl Catalog {
             }
         }
         None
+    }
+
+    fn grouped(&self, exe: PathBuf, cgroup: &str) -> Identity {
+        let executable = Identity::Executable(exe);
+        match self.scope_identity(cgroup) {
+            Some(id @ Identity::Flatpak(_)) => id,
+            Some(id) if !self.titles.contains_key(&executable) => id,
+            _ => executable,
+        }
     }
 
     pub fn running(&self) -> io::Result<Vec<Application>> {
@@ -207,15 +231,12 @@ impl Catalog {
             let Ok(exe) = fs::read_link(dir.join("exe")) else {
                 continue;
             };
-            let scope = fs::read_to_string(dir.join("cgroup"))
-                .ok()
-                .and_then(|s| self.scope_identity(&s));
-            let executable = Identity::Executable(exe);
-            let identity = match scope {
-                Some(id @ Identity::Flatpak(_)) => id,
-                Some(id) if !self.titles.contains_key(&executable) => id,
-                _ => executable,
-            };
+            let cgroup = fs::read_to_string(dir.join("cgroup")).unwrap_or_default();
+            let runtime = runtime::identify(&dir, &exe, &cgroup);
+            if fs::read_link(dir.join("exe")).as_ref().ok() != Some(&exe) {
+                continue;
+            }
+            let identity = runtime.unwrap_or_else(|| self.grouped(exe, &cgroup));
             groups.entry(identity).or_insert_with(Vec::new).push(pid);
         }
         Ok(self.merge(groups))
@@ -231,7 +252,8 @@ impl Catalog {
                 pids.sort_unstable();
                 let title = self.titles.get(&identity);
                 let name = title.cloned().unwrap_or_else(|| match &identity {
-                    Identity::Executable(path) => path
+                    Identity::Steam(id) => format!("Steam game {id}"),
+                    Identity::Wine(path) | Identity::Executable(path) => path
                         .file_name()
                         .unwrap_or_default()
                         .to_string_lossy()
@@ -313,6 +335,10 @@ mod tests {
             catalog.scope_identity(r"0::/app.slice/app-my-app-77.scope"),
             Some(Identity::Desktop("my-app.desktop".into()))
         );
+        assert_eq!(
+            catalog.scope_identity(r"0::/app.slice/app-my\x2dapp@abc.service/child"),
+            Some(Identity::Desktop("my-app.desktop".into()))
+        );
         let id = Identity::Desktop("org.example.Editor.desktop".into());
         catalog
             .desktop_ids
@@ -324,6 +350,26 @@ mod tests {
         assert_eq!(
             catalog.scope_identity("0::/app.slice/app-other-77.scope"),
             None
+        );
+    }
+    #[test]
+    fn browser_service_groups_helpers_but_preserves_separate_apps() {
+        let browser = Identity::Executable("/opt/firefox/firefox".into());
+        let other = Identity::Executable("/opt/editor".into());
+        let catalog = Catalog {
+            titles: BTreeMap::from([
+                (browser.clone(), "Firefox".into()),
+                (other.clone(), "Editor".into()),
+            ]),
+            desktop_ids: BTreeMap::from([("org.mozilla.firefox".into(), browser.clone())]),
+        };
+        let service = "0::/user.slice/app-org.mozilla.firefox@abc.service/content";
+        let child = PathBuf::from("/opt/firefox/plugin-container");
+        assert_eq!(catalog.grouped(child.clone(), service), browser);
+        assert_eq!(catalog.grouped("/opt/editor".into(), service), other);
+        assert_eq!(
+            catalog.grouped(child.clone(), "0::/terminal.scope"),
+            Identity::Executable(child)
         );
     }
     #[test]

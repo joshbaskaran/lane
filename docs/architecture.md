@@ -22,7 +22,7 @@ The service and direct discovery use a common scanner with a three-second delay 
 
 The process inventory reads current-user executable links and cgroup metadata. It matches visible XDG desktop launchers and recognizes some systemd application scopes and Flatpak IDs. It does not execute launcher commands, collect process command lines or persist the inventory. Desktop labels, paths, PIDs and scope names are display hints only. Future routing requires verified ownership and identity in the service.
 
-## Discovery service and protocol v1
+## Discovery service and protocol v2
 
 The current daemon runs as the desktop user. It binds an abstract Linux Unix stream socket named `lane.discovery.<uid>` in the local network namespace. Both endpoints check the kernel-provided peer UID before exchanging data. This trusts processes running as that user. It does not authorize privileged operations. The daemon rejects root and mismatched real and effective UIDs.
 
@@ -145,3 +145,7 @@ Run `cargo test --locked history_workload -- --ignored --nocapture` to time twen
 The validator creates a second private network and PID namespace inside the disposable lab. Two stock executables use the same fixed destination on each address family without application marks, socket handoff or individual launch namespaces. A fixed nftables output queue copies only 24 IPv4 or 44 IPv6 header bytes for the test destination. The controller checks two snapshots of the local port, socket inode, PID, process start time and executable identity, drops unknown ownership and returns a routing mark. Separate routing tables have terminal unreachable rules. Device TX counters verify the default, exception, exception removal, unavailable route and rollback. Two processes queue packets concurrently across default changes. The fixture rejects shared descriptors and duplicate port bindings, verifies recovery after ambiguity clears and checks controller loss before rollback. The outer timeout bounds the experiment.
 
 This is a fixture for fresh TCP and UDP sockets, not a privileged service. Never deploy the fixture on a host. Port reuse, exec races, shared sockets, concurrent flows, IPv6 extension headers, inherited descriptors, Steam/Proton identity, DNS brokers and VPN interactions need independent handling. A production implementation needs stable kernel socket identity, per-user authorization and a reviewed recovery path. No GUI setting is sent to a privileged process.
+
+## Runtime identity in discovery v2
+
+Steam desktop entries with a single numeric launch target and explicit app-steam-gameid-N scopes share the Steam ID. Plain app-steam-N scopes may contain an instance number. Wine loaders are identified by one distinct executable .exe file mapping. A matching Steam compatdata prefix links a Proton image to the game. Conflicts or missing evidence decline this inference. Wine mapping reads are bounded to 4 MiB. Neither command lines nor process environments are read. Browser helpers in recognized desktop scopes and instance services inherit the desktop identity unless independently installed. This is inventory evidence only. The new Steam and Wine identity variants require matching discovery client and daemon versions.

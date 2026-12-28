@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 const REQUEST_LIMIT: usize = 1024;
 const TIMEOUT: Duration = Duration::from_secs(8);
@@ -183,7 +183,7 @@ mod tests {
             assert!(receive::<Request>(&mut &length.to_be_bytes()[..], REQUEST_LIMIT).is_err());
         }
         let packet = encode(&Request {
-            version: 1,
+            version: VERSION,
             operation: Operation::Status,
         })
         .unwrap();
