@@ -141,3 +141,45 @@ assert selected(second) == names[1]
 right.close()
 assert os.waitpid(pid, 0)[1] == 0 and state() == baseline
 print('PASS  denial and session disconnect with simulated authorization')
+
+# The release interval is fixed. Accelerate only the simulated test worker.
+assert helper.SESSION_MS == 60_000
+left, right = socket.socketpair()
+pid = os.fork()
+if not pid:
+    right.close()
+    helper.SESSION_MS = 100
+    with patch.object(helper, 'authorize', return_value=None):
+        helper.serve(left)
+    os._exit(0)
+left.close()
+with right, right.makefile('rb') as replies:
+    right.settimeout(5)
+    right.sendall(b'v1 lease test-a test-b\n')
+    assert replies.readline() == b'v1 active\n'
+    assert replies.readline() == b'v1 restored\n'
+    assert state() == baseline
+assert os.waitpid(pid, 0)[1] == 0
+
+# A duplicate socket held by a descendant must not prolong the lease.
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+    listener.bind('/run/test-routing.sock')
+    listener.listen()
+    pid = os.fork()
+    if not pid:
+        listener.close()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect('/run/test-routing.sock')
+            client.sendall(b'v1 lease test-a test-b\n')
+            assert client.recv(64) == b'v1 active\n'
+            if not os.fork():
+                # Hold the connection open until the worker closes its end.
+                client.recv(64)
+                os._exit(0)
+            os._exit(0)
+    conn, _ = listener.accept()
+    with conn, patch.object(helper, 'authorize', return_value=None):
+        helper.serve(conn)
+    assert os.waitpid(pid, 0)[1] == 0
+assert state() == baseline
+print('PASS  automatic expiry, cleanup confirmation and caller exit with inherited descriptor')

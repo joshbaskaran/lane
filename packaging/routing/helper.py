@@ -18,6 +18,7 @@ ENV = {'PATH': '/usr/bin', 'LC_ALL': 'C'}
 FAMILIES = ('-4', '-6')
 SLOTS = ((31940, '0x4c410001'), (31942, '0x4c410002'))
 PROTO = '199'
+SESSION_MS = 60_000
 
 
 def ip(*args, read=False):
@@ -169,7 +170,7 @@ def serve(conn):
             apply(lease)
             conn.sendall(b'v1 active\n')
             # EOF, process death, any further input or the hard timeout ends it.
-            watch.poll(60000)
+            watch.poll(SESSION_MS)
         finally:
             rollback()
         try:
