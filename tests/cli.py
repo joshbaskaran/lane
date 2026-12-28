@@ -27,6 +27,12 @@ with tempfile.TemporaryDirectory() as directory:
     groups = json.loads(run('identify', '--json'))
     assert any(os.getpid() in app['pids'] for app in groups)
     run('identify', '--bad', expected=2)
+    preview = json.loads(run('policy', '--json'))
+    assert preview['revision'] == 0
+    assert all(a['source'] == 'none' and a['ipv4'] == a['ipv6'] == 'unassigned'
+               for a in preview['applications'])
+    assert 'no changes applied' in run('policy')
+    run('policy', '--bad', expected=2)
     run('daemon', '--json', expected=2)
     run('usage', '--invalid', expected=2)
     assert json.loads(run('usage', '--json')) == []
@@ -55,4 +61,23 @@ with tempfile.TemporaryDirectory() as directory:
     assert '0 events' in run('diagnostics', 'clear')
     assert (folder / 'diagnostics.sqlite3').stat().st_mode & 0o777 == 0o600
     run('diagnostics', 'bad', expected=2)
+    key = next(a['identity'] for a in groups if os.getpid() in a['pids'])
+    missing = {'name':'missing13', 'index':99999}
+    row = [key, {'name':'Test', 'primary':missing, 'policy':'Strict'}]
+    saved = folder / 'networks.sqlite3'
+    with sqlite3.connect(saved) as db:
+        db.execute('CREATE TABLE preferences(id INTEGER PRIMARY KEY, revision INTEGER, body BLOB)')
+        db.execute('INSERT INTO preferences VALUES(1,7,?)', (json.dumps([None,[row]]).encode(),))
+    db.close()
+    saved.chmod(0o600)
+    before = saved.read_bytes()
+    preview = json.loads(run('policy', '--json'))
+    app = next(a for a in preview['applications'] if os.getpid() in a['pids'])
+    assert preview['revision'] == 7 and app['source'] == 'override'
+    assert app['ipv4'] == app['ipv6'] == 'blocked' and saved.read_bytes() == before
+    with sqlite3.connect(saved) as db:
+        db.execute('UPDATE preferences SET body=?', (json.dumps([None,[row,row]]).encode(),))
+    db.close()
+    run('policy', '--json', expected=1)
+    print('PASS  Saved policy preview, missing interface and duplicate rejection')
     print('PASS  CLI version, help, argument validation and read-only UTC usage')

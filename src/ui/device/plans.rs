@@ -10,7 +10,7 @@ use std::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct Target {
+pub(crate) struct Target {
     name: String,
     index: Option<u32>,
 }
@@ -206,6 +206,14 @@ impl Plan {
             .iter()
             .map(|l| &l.info)
             .filter(|link| !outage || link.name != self.primary.name);
+        self.resolve(interfaces, v6)
+    }
+
+    fn resolve<'a>(
+        &self,
+        interfaces: impl Iterator<Item = &'a Interface> + Clone,
+        v6: bool,
+    ) -> Option<Decision<Target>> {
         for target in std::iter::once(&self.primary).chain(match &self.policy {
             Policy::Backup(backup) => Some(backup),
             _ => None,

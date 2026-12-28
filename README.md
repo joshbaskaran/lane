@@ -45,6 +45,8 @@ Expand a running application and click **Check connections** for a one-time coun
 
 Run `lane identify` or `lane identify --json` to check current process grouping directly with this build. This does not change the installed service or activate routing. JSON includes local paths and process IDs. Review it before sharing.
 
+Use `lane policy` or `lane policy --json` for a read-only preview of the saved revision, defaults and overrides for running application groups. IPv4 and IPv6 decisions reflect current link availability. Unassigned means no saved choice. Unknown indicates incomplete link information. This command does not apply routes or measure traffic.
+
 Discovery v2 recognizes Steam game launch entries, distinct Wine images, Proton compatibility prefixes and browser helpers in recognized desktop scopes. Update the client and discovery daemon together. These groupings are for inventory and launch preferences only. The privileged helper runs exclusively in the isolated lab.
 
 Default route entries do not guarantee internet connectivity or identify the actual route of an application. Traffic crossing a tunnel may also appear on its underlying interface. Discovery is best effort. Launchers, shared interpreters, games, containers and Wine or Proton applications can be grouped incorrectly or appear separately. Inspecting the inventory never starts a launch.

@@ -13,20 +13,21 @@ pub const HELP: &str = "Usage: lane [--demo | --live | --tray | COMMAND [--json]
   networks       List service interfaces
   applications   List running application groups from the service
   identify       Inspect current application groups directly without the daemon
-  --json         Supported by doctor, usage, status, networks, applications and identify
+  policy         Preview saved network choices for running groups without applying them
+  --json         Supported by doctor, usage, status, networks, applications, identify and policy
   launch IFACE [--backup IFACE | --fallback] -- /absolute/program [ARGS...]
                  Start a new process on one network (experimental)
   validate-routing  Test policy routing in a disposable network namespace";
 
 pub fn options(command: &str, tail: &[std::ffi::OsString]) -> Option<bool> {
     match command {
-        "doctor" | "usage" | "status" | "networks" | "applications" | "identify"
+        "doctor" | "usage" | "status" | "networks" | "applications" | "identify" | "policy"
             if tail == ["--json"] =>
         {
             Some(true)
         }
-        "doctor" | "usage" | "status" | "networks" | "applications" | "identify" | "daemon"
-        | "validate-routing"
+        "doctor" | "usage" | "status" | "networks" | "applications" | "identify" | "policy"
+        | "daemon" | "validate-routing"
             if tail.is_empty() =>
         {
             Some(false)
@@ -46,7 +47,7 @@ pub fn run(command: &str, json: bool) -> ExitCode {
         Err(e) => {
             if matches!(
                 command,
-                "daemon" | "validate-routing" | "identify" | "doctor" | "usage"
+                "daemon" | "validate-routing" | "identify" | "policy" | "doctor" | "usage"
             ) {
                 eprintln!("Lane: {e}");
             } else {
@@ -151,6 +152,29 @@ fn execute(command: &str, json: bool) -> io::Result<()> {
                     n.name.escape_debug(),
                     n.kind.escape_debug(),
                     if n.up && n.running { "up" } else { "down" }
+                )?;
+            }
+            Ok(())
+        }
+        "policy" => {
+            let report = crate::ui::device::Plans::saved_preview()?;
+            if json {
+                return emit(out, &report);
+            }
+            writeln!(
+                out,
+                "Saved policy preview · revision {} · no changes applied",
+                report.revision
+            )?;
+            writeln!(out, "Application\tSource\tIPv4\tIPv6")?;
+            for app in report.applications {
+                writeln!(
+                    out,
+                    "{}\t{}\t{}\t{}",
+                    app.name.escape_debug(),
+                    app.source,
+                    app.ipv4,
+                    app.ipv6
                 )?;
             }
             Ok(())

@@ -10,6 +10,94 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const FILE: &str = "networks.sqlite3";
 type Saved = (Option<Target>, Vec<(Identity, Plan)>);
 
+#[derive(serde::Serialize)]
+pub(crate) struct Preview {
+    pub name: String,
+    pub identity: Identity,
+    pub pids: Vec<u32>,
+    pub source: &'static str,
+    pub ipv4: Outcome,
+    pub ipv6: Outcome,
+}
+
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Outcome {
+    Selected(Target),
+    Blocked,
+    Unknown,
+    Unassigned,
+}
+
+impl std::fmt::Display for Outcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Selected(target) => write!(f, "{}", target.name.escape_debug()),
+            Self::Blocked => f.write_str("blocked"),
+            Self::Unknown => f.write_str("unknown"),
+            Self::Unassigned => f.write_str("unassigned"),
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct PolicyPreview {
+    pub revision: i64,
+    pub applications: Vec<Preview>,
+}
+
+impl Plans {
+    pub(crate) fn saved_preview() -> io::Result<PolicyPreview> {
+        let mut plans = Self::default();
+        let dir = data_dir().ok_or_else(|| io::Error::other("Missing user data directory"))?;
+        plans
+            .restore(&dir)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let links = crate::discovery::networks::discover()?;
+        let applications = crate::discovery::applications::Catalog::load()
+            .running()?
+            .into_iter()
+            .filter(|app| !app.pids.is_empty())
+            .map(|app| plans.describe(app, &links))
+            .collect();
+        Ok(PolicyPreview {
+            revision: plans.revision,
+            applications,
+        })
+    }
+
+    fn describe(&self, app: Application, links: &[Interface]) -> Preview {
+        let plan = self.effective(&app.identity, &app.name);
+        let source = if self.overridden(&app.identity) {
+            "override"
+        } else if plan.is_some() {
+            "default"
+        } else {
+            "none"
+        };
+        let resolve = |v6| {
+            let Some(plan) = &plan else {
+                return Outcome::Unassigned;
+            };
+            match plan.resolve(links.iter(), v6) {
+                Some(Decision::Route(target)) if target.index.is_some() => {
+                    Outcome::Selected(target)
+                }
+                Some(Decision::Block) => Outcome::Blocked,
+                _ => Outcome::Unknown,
+            }
+        };
+        Preview {
+            name: app.name,
+            identity: app.identity,
+            pids: app.pids,
+            source,
+            ipv4: resolve(false),
+            ipv6: resolve(true),
+        }
+    }
+}
+
 impl Plans {
     pub(crate) fn load() -> Self {
         let mut plans = Self::default();
@@ -33,9 +121,14 @@ impl Plans {
             .optional()?;
         if let Some((revision, body)) = row {
             let (default, overrides): Saved = serde_json::from_slice(&body)?;
+            let count = overrides.len();
+            let drafts: BTreeMap<_, _> = overrides.into_iter().collect();
+            if revision <= 0 || drafts.len() != count {
+                return Err("Invalid or duplicate saved preferences".into());
+            }
             self.revision = revision;
             self.default_link = default;
-            self.drafts = overrides.into_iter().collect();
+            self.drafts = drafts;
         }
         Ok(())
     }
