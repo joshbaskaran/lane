@@ -18,7 +18,10 @@ import time
 
 STATE = Path('/run/lane-routing')
 STATUS = Path('/run/lane-routing-status')
+APPROVALS = Path('/var/lib/lane-routing')
 ACTION = 'org.lane.routing.lease'
+REMEMBER = 'org.lane.routing.remember'
+RESUME = 'org.lane.routing.resume'
 ENV = {'PATH': '/usr/bin', 'LC_ALL': 'C'}
 FAMILIES = ('-4', '-6')
 SLOTS = ((31940, '0x4c410001'), (31942, '0x4c410002'))
@@ -326,8 +329,40 @@ def authorize(pid, uid, names, action=ACTION):
     # pkcheck binds the process to both its start time and kernel-reported UID.
     start = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
     subprocess.run(['/usr/bin/pkcheck', '--action-id', action, '--process', f'{pid},{start},{uid}',
-                    '-d', 'links', ', '.join(names), '--allow-user-interaction'],
+                    '-d', 'links', ', '.join(names),
+                    *([] if action == RESUME else ['--allow-user-interaction'])],
                    env=ENV, timeout=60, check=True, stdin=subprocess.DEVNULL)
+
+
+def approval_path(uid):
+    meta = APPROVALS.lstat()
+    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid or meta.st_mode & 0o022:
+        raise ValueError('Unsafe approval directory')
+    return APPROVALS/f'{uid}.json'
+
+
+def remember(uid, names):
+    validate(names)
+    path = approval_path(uid)
+    pending = path.with_suffix('.pending')
+    pending.unlink(missing_ok=True)
+    with pending.open('x') as output:
+        json.dump(names, output)
+        output.flush()
+        os.fchmod(output.fileno(), 0o644)
+        os.fsync(output.fileno())
+    pending.replace(path)
+
+
+def check_approval(uid, names):
+    path = approval_path(uid)
+    meta = path.lstat()
+    if not stat.S_ISREG(meta.st_mode) or meta.st_uid or meta.st_mode & 0o022:
+        raise ValueError('Unsafe approval file')
+    approved = json.loads(path.read_bytes())
+    validate(approved)
+    if not set(names) <= set(approved):
+        raise ValueError('Links outside saved approval')
 
 
 def desktop_user(pid, uid):
@@ -428,11 +463,19 @@ def serve(conn):
         header, sep, payload = request[:-1].decode('ascii').partition('|')
         fields = header.split(' ')
         apps = fields[:2] == ['v2', 'apps']
-        guarded = fields[:2] == ['v4', 'guard'] and not sep
+        if header == 'v4 revoke' and not sep:
+            authorize(pid, uid, [], RESUME)
+            if not watch.poll(0):
+                approval_path(uid).unlink(missing_ok=True)
+                conn.sendall(b'v4 revoked\n')
+            return
+        saving = fields[:2] == ['v4', 'remember'] and not sep
+        resume = fields[:2] == ['v4', 'resume'] and not sep
+        guarded = resume or (fields[:2] == ['v4', 'guard'] and not sep)
         live = guarded or (fields[:2] == ['v3', 'apps'] and not sep)
         if apps and sep:
             rows = json.loads(payload)
-        elif not live and (sep or fields[:2] != ['v1', 'lease']):
+        elif not saving and not live and (sep or fields[:2] != ['v1', 'lease']):
             raise ValueError('Unknown operation')
         version = fields[0].encode()
         names = fields[2:]
@@ -443,8 +486,18 @@ def serve(conn):
             raise ValueError('Recovery required')
         lease = plan(uid, names)
         groups = None
+        if saving:
+            authorize(pid, uid, names, REMEMBER)
+            if not watch.poll(0) and lease == plan(uid, names) and not watch.poll(0):
+                remember(uid, names)
+                conn.sendall(b'v4 saved\n')
+            return
         if guarded:
-            authorize(pid, uid, names, 'org.lane.routing.guard')
+            if resume:
+                check_approval(uid, names)
+                authorize(pid, uid, names, RESUME)
+            else:
+                authorize(pid, uid, names, 'org.lane.routing.guard')
             groups = {}
         elif live:
             authorize(pid, uid, names, 'org.lane.routing.applications')
@@ -462,6 +515,8 @@ def serve(conn):
         if watch.poll(0) or lease != plan(uid, names) or watch.poll(0):
             return
         try:
+            if resume:
+                check_approval(uid, names)
             if guarded:
                 lease['guard'] = desktop_slice(uid)
             installed = apply(lease, groups)

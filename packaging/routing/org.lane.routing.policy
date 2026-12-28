@@ -28,4 +28,22 @@
       <allow_active>auth_admin</allow_active>
     </defaults>
   </action>
+  <action id="org.lane.routing.remember">
+    <description>Allow automatic Lane guard sessions for this account</description>
+    <message>Allow programs in this active local account to route or block desktop apps via $(links) without further prompts, including at login, until revoked?</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.lane.routing.resume">
+    <description>Use or revoke this account’s saved Lane guard approval</description>
+    <message>Lane requires an active local session and a previously approved interface list.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
 </policyconfig>

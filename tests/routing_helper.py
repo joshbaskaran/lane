@@ -369,6 +369,52 @@ def blocked(port):
     raise AssertionError('Guard leaked an unclassified packet')
 
 
+# Use namespace-private approval storage only.
+helper.APPROVALS = Path('/run/test-approvals')
+helper.APPROVALS.mkdir(mode=0o711)
+with patch.object(helper.subprocess, 'run') as run:
+    helper.authorize(os.getpid(), uid, names, helper.RESUME)
+    assert '--allow-user-interaction' not in run.call_args.args[0]
+    helper.authorize(os.getpid(), uid, names, helper.REMEMBER)
+    assert '--allow-user-interaction' in run.call_args.args[0]
+
+
+def setup_request(request, action, reply=None, deny=False):
+    left, right = socket.socketpair()
+    with left, right, patch.object(helper, 'authorize', side_effect=PermissionError if deny else None) as auth:
+        right.sendall(request)
+        try:
+            helper.serve(left)
+        except (FileNotFoundError, PermissionError, ValueError):
+            if reply:
+                raise
+        else:
+            assert reply and right.recv(64) == reply
+        if action:
+            assert auth.call_args.args[-1] == action
+        else:
+            auth.assert_not_called()
+    assert state() == baseline
+
+
+setup_request(b'v4 resume test-a\n', None)
+setup_request(b'v4 remember test-a\n', helper.REMEMBER, deny=True)
+assert not helper.approval_path(uid).exists()
+setup_request(b'v4 remember test-a\n', helper.REMEMBER, b'v4 saved\n')
+setup_request(b'v4 resume test-b\n', None)
+setup_request(b'v4 resume test-a\n', helper.RESUME, deny=True)
+try:
+    helper.check_approval(uid+1, names[:1])
+except FileNotFoundError:
+    pass
+else:
+    raise AssertionError('Approval crossed user accounts')
+setup_request(b'v4 revoke\n', helper.RESUME, b'v4 revoked\n')
+setup_request(b'v4 resume test-a\n', None)
+setup_request(b'v4 remember test-a test-b\n', helper.REMEMBER, b'v4 saved\n')
+helper.check_approval(uid, names[1:])
+print('PASS  separate admin consent, silent resume, active user, link limits and revocation')
+
 left, right = socket.socketpair()
 pid = os.fork()
 if not pid:
@@ -379,12 +425,12 @@ if not pid:
             patch.object(helper, 'scope', side_effect=lambda u, p, t: fixture if p == 123 else None), \
             patch.object(helper, 'authorize') as auth:
         helper.serve(left)
-        auth.assert_called_once_with(os.getppid(), uid, names, 'org.lane.routing.guard')
+        auth.assert_called_once_with(os.getppid(), uid, names, helper.RESUME)
     os._exit(0)
 left.close()
 with right, right.makefile('rb') as replies:
     right.settimeout(5)
-    right.sendall(b'v4 guard test-a test-b\n')
+    right.sendall(b'v4 resume test-a test-b\n')
     assert replies.readline() == b'v4 snapshot\n'
     blocked(9200)
     with socket.socket() as tcp:
