@@ -88,6 +88,16 @@ fn inspect(
     }
 }
 
+fn grouping(id: &Identity) -> &'static str {
+    match id {
+        Identity::Steam(_) => "Steam game · Processes sharing a game ID, including Proton helpers",
+        Identity::Wine(_) => "Wine · Processes mapped to the same Windows executable path",
+        Identity::Flatpak(_) => "Flatpak · Processes sharing the application ID",
+        Identity::Desktop(_) => "Desktop entry · Includes helpers in the launcher's scope",
+        Identity::Executable(_) => "Executable · May include helpers in a recognized desktop scope",
+    }
+}
+
 impl Device {
     pub(super) fn socket_check(&self, id: &Identity, pids: &[u32], cx: &Context<Self>) -> Div {
         let key = id.clone();
@@ -149,6 +159,21 @@ impl Device {
                         .items_center()
                         .gap_3()
                         .child(button)
+                        .child(
+                            control(
+                                "source-pids",
+                                if self.show_pids {
+                                    "Hide PIDs"
+                                } else {
+                                    "Show PIDs"
+                                },
+                                self.show_pids,
+                            )
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.show_pids = !s.show_pids;
+                                cx.notify();
+                            })),
+                        )
                         .when_some(snapshot, |d, s| {
                             d.child(div().text_color(rgb(MUTED)).child(format!(
                                 "Snapshot · {}s ago",
@@ -156,6 +181,21 @@ impl Device {
                             )))
                         }),
                 );
+        panel = panel.child(div().mt_2().text_color(rgb(MUTED)).child(grouping(id)));
+        if self.show_pids {
+            let mut chips = div().flex().flex_wrap().mt_2().gap_1();
+            for pid in pids {
+                chips = chips.child(
+                    div()
+                        .rounded_md()
+                        .bg(rgb(0x253033))
+                        .px_2()
+                        .py_1()
+                        .child(pid.to_string()),
+                );
+            }
+            panel = panel.child(chips);
+        }
         if let Some(sample) = snapshot {
             let counts = match &sample.result {
                 _ if sample.pids != pids => {
@@ -217,7 +257,12 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
-    use super::{local, summarize};
+    use super::{Identity, grouping, local, summarize};
+    #[test]
+    fn distinguishes_steam_groups_from_wine_images() {
+        assert!(grouping(&Identity::Steam(238960)).contains("game ID"));
+        assert!(grouping(&Identity::Wine("/games/Client.exe".into())).contains("executable path"));
+    }
     #[test]
     fn separates_protocols_and_excludes_ambiguous_sources() {
         let row = "tcp ESTAB 0 0 192.0.2.1:80 203.0.113.1:92 users:((browser,pid=123,fd=4))";

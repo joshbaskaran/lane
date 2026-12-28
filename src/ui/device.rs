@@ -62,6 +62,7 @@ pub struct Device {
     internal: bool,
     observed: Option<observed::Snapshot>,
     scanning: bool,
+    show_pids: bool,
     expanded: Option<Identity>,
     sampled: Option<Duration>,
     source: Option<Source>,
@@ -135,6 +136,7 @@ impl Device {
             internal: false,
             observed: None,
             scanning: false,
+            show_pids: false,
             expanded: None,
             sampled: None,
             source: None,
@@ -508,18 +510,9 @@ impl Device {
                             .when(!active, |d| d.truncate())
                             .child(identity.label()),
                     )
-                    .when(active && count > 0, |d| {
-                        d.child(div().mt_2().text_xs().child(format!(
-                                "PIDs   {}",
-                                app.pids
-                                    .iter()
-                                    .map(u32::to_string)
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            )))
-                    })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.observed = None;
+                        s.show_pids = false;
                         s.expanded = (!active).then(|| identity.clone());
                         cx.notify()
                     })),
