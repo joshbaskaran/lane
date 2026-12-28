@@ -383,8 +383,7 @@ with right, right.makefile('rb') as replies:
     right.sendall(json.dumps([row]).encode() + b'\n')
     assert replies.readline() == b'v4 snapshot\n'
     blocked(9204)
-    right.sendall(b'[]\n')
-    right.shutdown(socket.SHUT_WR)
+    right.sendall(b'v4 stop\n')
     assert replies.readline() == b'v4 restored\n'
 assert os.waitpid(pid, 0)[1] == 0
 assert state()[:2] == baseline[:2]

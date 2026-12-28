@@ -1,3 +1,4 @@
+mod guard;
 mod preferences;
 mod sessions;
 use super::*;
@@ -32,6 +33,7 @@ struct Plan {
 
 #[derive(Default)]
 pub(crate) struct Plans {
+    guard: guard::Guard,
     revision: i64,
     save_error: bool,
     default_link: Option<Target>,
@@ -360,6 +362,7 @@ impl Device {
                         }),
                     )),
             )
+            .child(self.guard_panel(cx))
     }
 
     pub(super) fn editor(&self, key: &Identity, name: &str, cx: &Context<Self>) -> Div {

@@ -319,7 +319,10 @@ def snapshot(conn, lease, deadline):
     if guarded and lease['guard'] != desktop_slice(lease['uid']):
         raise ValueError('Desktop slice replaced')
     conn.sendall(b'v4 snapshot\n' if guarded else b'v3 snapshot\n')
-    rows = json.loads(receive(conn, min(deadline, time.monotonic()+3)))
+    response = receive(conn, min(deadline, time.monotonic()+3))
+    if guarded and response == b'v4 stop\n':
+        return None
+    rows = json.loads(response)
     lease['unsupported'] = 0
     try:
         check_indices(lease)
@@ -353,7 +356,7 @@ def follow(conn, watch, lease, groups, deadline):
             watch.poll(max(0, math.ceil((deadline-time.monotonic())*1000)))
             return
         updated = snapshot(conn, lease, deadline or time.monotonic()+3)
-        if watch.poll(0) or (deadline is not None and time.monotonic() >= deadline):
+        if updated is None or watch.poll(0) or (deadline is not None and time.monotonic() >= deadline):
             return
         if updated != groups:
             groups = replace_groups(lease, updated)
@@ -412,7 +415,7 @@ def serve(conn):
             installed = apply(lease, groups)
             if guarded:
                 groups = snapshot(conn, installed, time.monotonic()+3)
-                if watch.poll(0):
+                if groups is None or watch.poll(0):
                     return
                 if groups:
                     groups = replace_groups(installed, groups)

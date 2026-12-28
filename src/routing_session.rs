@@ -73,6 +73,7 @@ fn exchange(
     request: &str,
     mut output: impl Write,
     mut scan: impl FnMut() -> io::Result<String>,
+    active_callback: impl FnOnce(),
 ) -> io::Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     stream.set_read_timeout(Some(Duration::from_secs(90)))?;
@@ -112,6 +113,7 @@ fn exchange(
     {
         return Err(denied());
     }
+    active_callback();
     if guarded {
         writeln!(
             output,
@@ -147,7 +149,7 @@ fn exchange(
     writeln!(output, "Lane session routes removed.")
 }
 
-fn connect(request: &str) -> io::Result<()> {
+fn connect() -> io::Result<UnixStream> {
     if Uid::current().is_root() || Uid::effective() != Uid::current() {
         return Err(io::Error::other("Run Lane as your regular desktop user."));
     }
@@ -160,7 +162,41 @@ fn connect(request: &str) -> io::Result<()> {
     if peer.uid() != 0 {
         return Err(io::Error::other("Expected a root-owned system helper."));
     }
-    exchange(socket, request, io::stdout().lock(), snapshot)
+    Ok(socket)
+}
+
+/// The UI owns the sender. Closing its last handle stops at the next poll.
+/// Keep reading until the helper explicitly confirms journal cleanup.
+pub(crate) fn guard(
+    links: Vec<OsString>,
+    stop: async_channel::Receiver<()>,
+    ready: impl FnOnce(),
+) -> io::Result<()> {
+    let request = frame(&links)
+        .ok_or_else(|| io::Error::other("Invalid guard interfaces"))?
+        .replacen("v1 lease ", "v4 guard ", 1);
+    run_guard(connect()?, &request, stop, ready, snapshot)
+}
+
+fn run_guard(
+    socket: UnixStream,
+    request: &str,
+    stop: async_channel::Receiver<()>,
+    ready: impl FnOnce(),
+    mut scan: impl FnMut() -> io::Result<String>,
+) -> io::Result<()> {
+    exchange(
+        socket,
+        request,
+        io::sink(),
+        || {
+            if stop.is_closed() {
+                return Ok("v4 stop\n".into());
+            }
+            scan()
+        },
+        ready,
+    )
 }
 
 pub fn run(args: &[OsString]) -> ExitCode {
@@ -177,7 +213,9 @@ pub fn run(args: &[OsString]) -> ExitCode {
     } else {
         request
     };
-    match connect(&request) {
+    match connect()
+        .and_then(|socket| exchange(socket, &request, io::stdout().lock(), snapshot, || {}))
+    {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Lane: {e}");
@@ -190,17 +228,52 @@ pub fn run(args: &[OsString]) -> ExitCode {
 mod tests {
     use super::*;
     #[test]
+    fn ui_stop_waits_for_confirmed_cleanup() -> io::Result<()> {
+        for confirmed in [false, true] {
+            let (client, mut server) = UnixStream::pair()?;
+            let (stop, cancelled) = async_channel::bounded(1);
+            let mut ready = false;
+            server.write_all(b"v4 snapshot\nv4 active\nv4 snapshot\n")?;
+            if confirmed {
+                server.write_all(b"v4 restored\n")?;
+            }
+            server.shutdown(std::net::Shutdown::Write)?;
+            let result = run_guard(
+                client,
+                "v4 guard eth0\n",
+                cancelled,
+                || {
+                    ready = true;
+                    stop.close();
+                },
+                || Ok("[]\n".into()),
+            );
+            assert!(ready);
+            assert_eq!(result.is_ok(), confirmed);
+            let mut sent = String::new();
+            server.read_to_string(&mut sent)?;
+            assert_eq!(sent, "v4 guard eth0\n[]\nv4 stop\n");
+        }
+        Ok(())
+    }
+    #[test]
     fn guarded_scan_failure_keeps_controller_alive() -> io::Result<()> {
         let (client, mut server) = UnixStream::pair()?;
         server.write_all(b"v4 snapshot\nv4 active\nv4 snapshot\nv4 restored\n")?;
         let mut initial = true;
-        exchange(client, "v4 guard eth0\n", Vec::new(), || {
-            if std::mem::take(&mut initial) {
-                Err(io::Error::other("discovery unavailable"))
-            } else {
-                Ok("[[23,42,2,1,0]]\n".into())
-            }
-        })?;
+        exchange(
+            client,
+            "v4 guard eth0\n",
+            Vec::new(),
+            || {
+                if std::mem::take(&mut initial) {
+                    Err(io::Error::other("discovery unavailable"))
+                } else {
+                    Ok("[[23,42,2,1,0]]\n".into())
+                }
+            },
+            || {},
+        )?;
         let mut sent = String::new();
         server.read_to_string(&mut sent)?;
         assert_eq!(sent, "v4 guard eth0\n[]\n[[23,42,2,1,0]]\n");
@@ -217,10 +290,16 @@ mod tests {
             )?;
             let mut output = Vec::new();
             let mut count = 0;
-            let result = exchange(client, "v3 apps eth0\n", &mut output, || {
-                count += 1;
-                Ok(format!("[[23,42,2,{count},0]]\n"))
-            });
+            let result = exchange(
+                client,
+                "v3 apps eth0\n",
+                &mut output,
+                || {
+                    count += 1;
+                    Ok(format!("[[23,42,2,{count},0]]\n"))
+                },
+                || {},
+            );
             if version == "v3" {
                 let mut sent = String::new();
                 server.read_to_string(&mut sent)?;
@@ -249,7 +328,7 @@ mod tests {
             server.write_all(reply.as_bytes())?;
             server.shutdown(std::net::Shutdown::Write)?;
             let request = "v1 lease eth0\n";
-            let result = exchange(client, request, Vec::new(), snapshot);
+            let result = exchange(client, request, Vec::new(), snapshot, || {});
             assert_eq!(result.is_ok(), reply.contains("restored"));
             let mut actual = String::new();
             server.read_to_string(&mut actual)?;
