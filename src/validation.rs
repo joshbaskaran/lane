@@ -241,6 +241,8 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
         ("6", "normal"),
         ("4", "disconnect"),
         ("6", "disconnect"),
+        ("4", "orphan"),
+        ("6", "orphan"),
     ] {
         let result = Command::new("/usr/bin/timeout")
             .env_clear()
@@ -277,7 +279,7 @@ pub fn run(out: &mut impl Write) -> io::Result<()> {
     )?;
     writeln!(
         out,
-        "PASS  Routing helper · capability limits, sender checks, request validation and controller disconnect"
+        "PASS  Routing helper · capability limits, activation checks, sender verification and controller exit with inherited socket"
     )?;
     writeln!(
         out,

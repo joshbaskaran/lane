@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import select
 import shutil
 from pathlib import Path
 import socket
@@ -12,14 +13,14 @@ import sys
 import tempfile
 import time
 
-if (os.getpid() != 1 or len(sys.argv) != 5 or sys.argv[3] not in ('normal', 'disconnect') or sys.argv[2] not in ('4', '6')
+if (os.getpid() != 1 or len(sys.argv) != 5 or sys.argv[3] not in ('normal', 'disconnect', 'orphan') or sys.argv[2] not in ('4', '6')
         or os.stat('/proc/self/ns/net').st_ino == int(sys.argv[1])
         or socket.if_nameindex() != [(1, 'lo')] or os.getuid() != 0):
     sys.exit('Expected a fresh isolated network namespace')
 
 
 lane = sys.argv[4]
-disconnect = sys.argv[3] == 'disconnect'
+disconnect = sys.argv[3] != 'normal'
 v6 = sys.argv[2] == '6'
 family = socket.AF_INET6 if v6 else socket.AF_INET
 destination = '2001:db8:3::5' if v6 else '203.0.113.5'
@@ -187,7 +188,12 @@ def restrict(network_admin):
     header = (c.c_uint32 * 2)(0x20080522, 0)
     data = (c.c_uint32 * 6)(mask, mask, 0, 0, 0, 0)
     check(libc.capset(header, data))
-    status = dict(line.split(':', 1) for line in Path('/proc/self/status').read_text().splitlines())
+    verify_capabilities('self', mask)
+
+
+def verify_capabilities(pid, mask):
+    lines = Path(f'/proc/{pid}/status').read_text().splitlines()
+    status = dict(line.split(':', 1) for line in lines)
     for key in ('CapEff', 'CapPrm', 'CapBnd', 'CapInh', 'CapAmb'):
         if int(status[key], 16) != (0 if key in ('CapInh', 'CapAmb') else mask):
             raise RuntimeError('Unexpected capability set: ' + key)
@@ -271,24 +277,48 @@ def saved_mark(group):
     return None
 
 
-def application_verdict():
+def generation(pid):
+    proc = Path('/proc') / str(pid)
+    try:
+        fields = (proc/'stat').read_text().rsplit(')', 1)[1].split()
+        binary = (proc/'exe').stat()
+        return fields[19], binary.st_dev, binary.st_ino
+    except (OSError, IndexError):
+        return None
+
+
+def refresh():
+    # Only publish bindings for processes that survived the entire scan.
+    before = {int(p.name): generation(p.name) for p in Path('/proc').glob('[0-9]*')}
+    lookup.send(b'?')
+    groups = json.loads(lookup.recv(65536))
+    bindings = {}
+    for group in groups:
+        for pid in group['pids']:
+            if pid in bindings:
+                return {}
+            epoch = before.get(pid)
+            if epoch is not None and epoch == generation(pid):
+                bindings[pid] = (epoch, group)
+    return bindings
+
+
+def application_verdict(bindings):
     packet = receive()
     _, proto, port = packet
     first = snapshot(proto, port)
     key = None
     if first is not None:
-        lookup.send(b'?')
-        groups = json.loads(lookup.recv(65536))
-        matches = [group for group in groups if int(first[0].name) in group['pids']]
-        if len(matches) == 1 and first == snapshot(proto, port):
-            key = matches[0]['identity']
+        binding = bindings.get(int(first[0].name))
+        if binding and binding[0] == (first[1], first[3], first[4]):
+            key = binding[1]['identity']
     # Bind a typed identity to its expected on-disk loader. Do not authorize
     # a different process merely because it displays the same game name.
     for (role, executable, identity), image in zip(fixtures, images, strict=True):
         if (key is not None and key == identity and first[2] == executable
                 and first[3:5] == binaries[executable]
                 and mapped_image(first[0], image) and snapshot(proto, port) == first):
-            mark = saved_mark(matches[0])
+            mark = saved_mark(binding[1])
             decide(packet[0], mark)
             return role if mark else b'blocked'
     decide(packet[0], None)
@@ -353,6 +383,7 @@ for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM) * {len(cases)}:
             if event:
                 request(event)
             write_preferences(revision, default, rules)
+            request(b'v1:refresh')
             for protocol in ('UDP', 'TCP'):
                 for (proc, role), expected in zip(children, expected_marks + [None, None], strict=True):
                     before = counters()
@@ -375,23 +406,50 @@ for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM) * {len(cases)}:
 def serve(channel):
     global pins
     restrict(True)
-    setup()
-    pins = {name: dict(name=name, index=socket.if_nametoindex(name)) for name in links}
+    # Authorize the original child before setup. A copied socket alone cannot
+    # activate or keep this lease alive when its controller exits.
+    lifetime = select.poll()
+    pidfd = os.pidfd_open(controller)
+    lifetime.register(pidfd, select.POLLIN)
+    lifetime.register(channel, select.POLLIN)
     held = []
+    bindings = {}
     stopped = False
     channel.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
     credentials = struct.pack('=iII', controller, os.getuid(), os.getgid())
     expected = [(socket.SOL_SOCKET, socket.SCM_CREDENTIALS, credentials)]
-    channel.send(b'ready')
+    channel.send(b'authorize')
+    active = False
     while True:
-        request, ancillary, flags, _ = channel.recvmsg(32, socket.CMSG_SPACE(len(credentials)))
-        if not request:
+        events = dict(lifetime.poll(5000))
+        if channel.fileno() in events and pidfd not in events:
+            request, ancillary, flags, _ = channel.recvmsg(32, socket.CMSG_SPACE(len(credentials)))
+        else:
+            request = None
+        if not request or pidfd in dict(lifetime.poll(0)):
+            if not active:
+                raise RuntimeError('Controller exited before authorization')
             # PID 1 keeps the filter in place until namespace teardown.
             queue.close()
             verify_blocked()
+            if not events:
+                raise RuntimeError('Controller idle timeout')
             return False
         if ancillary != expected or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
             channel.send(b'rejected')
+            continue
+        if not active:
+            if request != b'v1:activate':
+                channel.send(b'rejected')
+                continue
+            verify_capabilities(controller, 0)
+            for namespace in ('net', 'user', 'pid'):
+                if not Path(f'/proc/{controller}/ns/{namespace}').samefile('/proc/self/ns/' + namespace):
+                    raise RuntimeError('Unexpected controller namespace')
+            setup()
+            pins = {name: dict(name=name, index=socket.if_nametoindex(name)) for name in links}
+            active = True
+            channel.send(b'ready')
             continue
         reply = b'ok'
         if request == b'v1:rollback' and stopped:
@@ -400,8 +458,10 @@ def serve(channel):
             return True
         if stopped:
             reply = b'rejected'
+        elif request == b'v1:refresh' and not held:
+            bindings = refresh()
         elif request == b'v1:identity' and not held:
-            reply = application_verdict()
+            reply = application_verdict(bindings)
         elif request == b'v1:pair' and not held:
             held = [receive(), receive()]
         elif request in (b'v1:first', b'v1:split', b'v1:second'):
@@ -411,6 +471,7 @@ def serve(channel):
             reply = {None:b'blocked', bash:b'game', python:b'browser',
                      Path(sys.executable).resolve():b'browser'}[exe]
         elif request in (b'v1:address-loss', b'v1:address-return') and not held:
+            bindings.clear()
             address = '2001:db8:2::1/128' if v6 else '192.0.2.2/32'
             if request == b'v1:address-loss':
                 ip('addr', 'del', address, 'dev', links[1])
@@ -483,7 +544,7 @@ if controller:
 
 server.close()
 restrict(False)
-if client.recv(32) != b'ready':
+if client.recv(32) != b'authorize':
     raise RuntimeError('Helper unavailable')
 
 
@@ -500,22 +561,32 @@ def classify(default, overrides):
     return {b'game':bash, b'browser':python, b'blocked':None}[request(command, None)]
 
 
+# The inherited endpoint cannot activate from another PID, and commands
+# received before activation must leave the namespace unmodified.
+request(b'v1:loss', b'rejected')
+other = os.fork()
+if not other:
+    request(b'v1:activate', b'rejected')
+    os._exit(0)
+if os.waitpid(other, 0)[1] != 0 or socket.if_nameindex() != [(1, 'lo')]:
+    raise RuntimeError('Unauthorized setup')
+request(b'v1:activate', b'ready')
+request(b'v1:activate', b'rejected')
+
 # Prove administrative route changes are unavailable from the controller.
 denied = subprocess.run(['/usr/bin/ip', 'link', 'add', 'forbidden', 'type', 'dummy'],
                         capture_output=True, env={'LC_ALL':'C'})
 if denied.returncode == 0 or b'Operation not permitted' not in denied.stderr:
     raise RuntimeError('Could not verify unprivileged controller')
 if disconnect:
+    if sys.argv[3] == 'orphan':
+        # Keep a duplicate endpoint open beyond the lifetime of the authorized
+        # process. PID 1 must notice the exit without waiting for socket EOF.
+        if os.fork() == 0:
+            time.sleep(10)
+            os._exit(1)
     client.close()
     os._exit(0)
-
-# A descendant with the very same endpoint is not the authorized controller.
-other = os.fork()
-if not other:
-    request(b'v1:stop', b'rejected')
-    os._exit(0)
-if os.waitpid(other, 0)[1] != 0:
-    raise RuntimeError('Helper accepted a different sender')
 
 for invalid in (b'v2:first', b'v1:rollback', b'v1:first\x00', b'v1:split' + b'x'*64):
     request(invalid, b'rejected')
