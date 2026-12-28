@@ -30,7 +30,7 @@ After approval, the helper installs a catch-all rule for the requesting user's s
 
 The boundary is the cgroup of the socket. Background workers inside app.slice are covered too. Services outside the slice, local destinations, shared resolvers, other protocols and traffic before guard installation are outside this protection. A controller timeout, lost connection or fatal helper failure triggers rollback and ordinary routing resumes. This is not an always-on VPN kill switch.
 
-The default network panel reads a root-owned aggregate heartbeat at /run/lane-routing-status/current. It contains the user ID, guard flag and counts of assigned scopes and unsupported processes. The latter count includes processes outside app.slice. Other local users can read these totals. The UI flags reports older than seven seconds. The report describes helper state and does not confirm packet delivery.
+The default network panel reads a root-owned aggregate heartbeat at /run/lane-routing-status/current. It contains the user ID, guard flag and counts of assigned scopes and unsupported processes. The latter count includes processes outside app.slice. Other local users can read these totals. The UI flags reports older than seven seconds. Before refreshing the report, the helper checks nftables chain names, rule counts and rule handles. Removal or recreation of a rule ends the session. These checks cannot detect every in-place edit or confirm packet delivery.
 
 ## Temporary sessions
 

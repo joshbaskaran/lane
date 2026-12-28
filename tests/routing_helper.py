@@ -310,6 +310,46 @@ assert os.waitpid(pid, 0)[1] == 0 and state() == baseline
 assert b'lane_apps_' not in helper.nft('list tables\n')
 print('PASS  unauthorized link in a live update ends the lease and restores routing')
 
+# A firewall manager can replace a chain without touching Lane's client.
+# Even a same-size replacement must invalidate the live report.
+for replacement in (False, True):
+    installed = helper.apply(dict(lease, guard=fixture), {})
+    helper.publish(installed, {})
+    current = helper.STATUS/'current'
+    original = current.stat().st_ino
+    name = installed['classifier']
+    helper.nft(f'flush chain inet {name} classify\n')
+    if replacement:
+        helper.nft(f'add rule inet {name} classify counter\n')
+    try:
+        helper.publish(installed, {})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Advertised a changed firewall as active')
+    assert current.stat().st_ino == original
+    helper.rollback()
+    assert not current.exists() and state() == baseline
+print('PASS  removed or replaced classifier rules invalidate the heartbeat')
+
+# Pending recovery belongs to the rollback service, never a new requester.
+helper.apply(lease)
+left, right = socket.socketpair()
+with left, right, patch.object(helper, 'authorize') as auth:
+    right.sendall(b'v4 guard test-a test-b\n')
+    try:
+        helper.serve(left)
+    except ValueError as error:
+        assert 'Recovery required' in str(error)
+    else:
+        raise AssertionError('Overwrote a pending recovery')
+    auth.assert_not_called()
+assert selected(second) == names[1]
+helper.rollback()
+assert state() == baseline
+print('PASS  pending recovery refuses new authorization without modifying routes')
+
+
 def blocked(port):
     with socket.socket(type=socket.SOCK_DGRAM) as udp:
         try:

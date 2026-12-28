@@ -1,4 +1,5 @@
 """Socket-activated Lane routing service. Run only from the system unit."""
+import collections
 import fcntl
 import ipaddress
 import json
@@ -215,7 +216,28 @@ def attach(lease, groups, refresh=False):
             raise ValueError('Scope replaced during attachment')
 
 
+def verify_classifier(lease, groups):
+    # Kernel handles are stable across counter changes and cgroup exits.
+    # Never keep advertising a classifier after a firewall reload.
+    name = lease['classifier']
+    objects = json.loads(nft(f'list table inet {name}\n'))['nftables']
+    rules = [obj['rule'] for obj in objects if 'rule' in obj]
+    guarded = 'guard' in lease
+    slots = len(lease['rows']) // 2
+    expected = dict(classify=2*len(groups) + int(guarded), source=slots)
+    if guarded:
+        expected['verify'] = slots
+    chains = {obj['chain']['name'] for obj in objects if 'chain' in obj}
+    counts = collections.Counter(rule['chain'] for rule in rules)
+    if chains != set(expected) or counts != collections.Counter(expected):
+        raise ValueError('Routing classifier rules changed')
+    return [(rule['chain'], rule['handle']) for rule in rules]
+
+
 def publish(lease, groups):
+    handles = verify_classifier(lease, groups)
+    if handles != lease.setdefault('handles', handles):
+        raise ValueError('Routing classifier was replaced')
     STATUS.mkdir(mode=0o700, exist_ok=True)
     STATUS.chmod(0o711)
     pending = STATUS/'pending'
@@ -359,7 +381,11 @@ def follow(conn, watch, lease, groups, deadline):
         if updated is None or watch.poll(0) or (deadline is not None and time.monotonic() >= deadline):
             return
         if updated != groups:
+            # Check the old rules before permitting any refresh.
+            if verify_classifier(lease, groups) != lease['handles']:
+                raise ValueError('Routing classifier was replaced')
             groups = replace_groups(lease, updated)
+            lease.pop('handles')
         publish(lease, groups)
 
 
@@ -389,6 +415,8 @@ def serve(conn):
         validate(names)
         if watch.poll(0):
             return
+        if (STATE/'lease.json').exists():
+            raise ValueError('Recovery required')
         lease = plan(uid, names)
         groups = None
         if guarded:
