@@ -31,6 +31,7 @@ struct Plan {
 
 #[derive(Default)]
 pub(crate) struct Plans {
+    default_link: Option<Target>,
     drafts: BTreeMap<Identity, Plan>,
     sessions: BTreeMap<Identity, sessions::Session>,
     review: Option<(Identity, Plan)>,
@@ -95,9 +96,33 @@ fn run_lab(output: async_channel::Sender<String>) -> io::Result<std::process::Ex
 }
 
 impl Plans {
-    pub(super) fn primary(&self, key: &Identity) -> Option<&str> {
-        self.drafts.get(key).map(|p| p.primary.name.as_str())
+    fn set_default(&mut self, target: Option<Target>) {
+        if self.default_link != target {
+            self.default_link = target;
+            self.review = None;
+        }
     }
+
+    fn effective(&self, key: &Identity, name: &str) -> Option<Plan> {
+        self.drafts.get(key).cloned().or_else(|| {
+            Some(Plan {
+                primary: self.default_link.clone()?,
+                name: name.to_owned(),
+                policy: Policy::Strict,
+            })
+        })
+    }
+
+    pub(super) fn primary(&self, key: &Identity) -> Option<&str> {
+        self.drafts
+            .get(key)
+            .map(|p| p.primary.name.as_str())
+            .or_else(|| self.default_link.as_ref().map(|t| t.name.as_str()))
+    }
+    pub(super) fn overridden(&self, key: &Identity) -> bool {
+        self.drafts.contains_key(key)
+    }
+
     pub(super) fn assigned(&self, n: &Interface) -> Vec<(Identity, String)> {
         let target = Target::from(n);
         self.drafts
@@ -118,6 +143,7 @@ impl Plans {
         {
             return;
         }
+        self.review = None;
         self.drafts.insert(
             key,
             Plan {
@@ -220,30 +246,92 @@ fn preview_label(result: Option<Decision<Target>>) -> Div {
 }
 
 impl Device {
-    pub(super) fn editor(&self, key: &Identity, name: &str, cx: &Context<Self>) -> Div {
-        let plan = self.plans.read(cx).drafts.get(key);
-        let mut body = div()
-            .p_4()
-            .rounded_lg()
-            .mb_2()
-            .bg(rgb(PANEL))
-            .text_xs()
+    pub(super) fn default_picker(&self, cx: &Context<Self>) -> Div {
+        let current = self.plans.read(cx).default_link.as_ref();
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
             .child(
                 div()
-                    .flex()
-                    .justify_between()
-                    .mb_2()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Primary network"),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(0xfbbf24))
-                            .child("Launch settings  ·  Session draft"),
-                    ),
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Default network"),
+            )
+            .child(
+                control("no-default", "Off", current.is_none()).on_click(cx.listener(
+                    |s, _, _, cx| {
+                        s.plans.update(cx, |plans, cx| {
+                            plans.set_default(None);
+                            cx.notify();
+                        });
+                    },
+                )),
             );
+        let mut found = false;
+        for (i, link) in self.links.iter().enumerate() {
+            let n = &link.info;
+            if n.kind == "Loopback" || (n.internal && !self.internal) {
+                continue;
+            }
+            let target = Target::from(n);
+            let selected = current == Some(&target);
+            found |= selected;
+            let label = if n.up && n.running {
+                n.name.clone()
+            } else {
+                format!("{} · Down", n.name)
+            };
+            row = row.child(control(("default-network", i), label, selected).on_click(
+                cx.listener(move |s, _, _, cx| {
+                    s.plans.update(cx, |plans, cx| {
+                        plans.set_default(Some(target.clone()));
+                        cx.notify();
+                    });
+                }),
+            ));
+        }
+        if let Some(target) = current.filter(|_| !found) {
+            row = row.child(
+                div()
+                    .text_color(rgb(0xfbbf24))
+                    .child(format!("{} · Missing or hidden", target.name)),
+            );
+        }
+        div().p_3().mb_3().rounded_lg().bg(rgb(PANEL)).text_xs().child(row)
+            .child(div().mt_2().text_color(rgb(MUTED)).child("New Lane launches this session · Strict unless overridden per app. Running apps stay on their current network."))
+    }
+
+    pub(super) fn editor(&self, key: &Identity, name: &str, cx: &Context<Self>) -> Div {
+        let plans = self.plans.read(cx);
+        let custom = plans.overridden(key);
+        let resolved = plans.effective(key, name);
+        let plan = resolved.as_ref();
+        let mut body =
+            div()
+                .p_4()
+                .rounded_lg()
+                .mb_2()
+                .bg(rgb(PANEL))
+                .text_xs()
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .mb_2()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Primary network"),
+                        )
+                        .child(div().text_color(rgb(0xfbbf24)).child(
+                            if !custom && plan.is_some() {
+                                "Following default"
+                            } else {
+                                "Launch settings  ·  Session draft"
+                            },
+                        )),
+                );
         let mut networks = div().flex().flex_wrap().gap_2();
         let mut targets = vec![];
         for link in &self.links {
@@ -309,12 +397,17 @@ impl Device {
         let mut choices = div().flex().flex_wrap().gap_2().mt_2();
         for (i, (policy, label)) in policies.into_iter().enumerate() {
             let id = key.clone();
+            let mut edited = plan.clone();
+            edited.policy = policy.clone();
             choices = choices.child(
                 control(("behavior", i), label, plan.policy == policy).on_click(cx.listener(
                     move |s, _, _, cx| {
                         s.plans.update(cx, |state, _| {
-                            if let Some(p) = state.drafts.get_mut(&id) {
-                                p.policy = policy.clone()
+                            if state.effective(&id, &edited.name).is_some_and(|current| {
+                                current.primary == edited.primary && current.policy != edited.policy
+                            }) {
+                                state.review = None;
+                                state.drafts.insert(id.clone(), edited.clone());
                             }
                         });
                         cx.notify()
@@ -368,8 +461,8 @@ impl Device {
                 Policy::Fallback => "System default is selected only at startup. Later default changes are ignored." },
         ))
         .child(self.launch_panel(key, plan, cx))
-        .child(
-            control("remove-plan", "Remove draft", false)
+        .when(custom, |body| body.child(
+            control("remove-plan", if plans.default_link.is_some() {"Use default"} else {"Remove draft"}, false)
                 .mt_3()
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.plans.update(cx, |state, _| {
@@ -378,7 +471,7 @@ impl Device {
                     });
                     cx.notify();
                 })),
-        )
+        ))
     }
 
     pub(super) fn lab(&self, cx: &mut Context<Self>) -> Div {
@@ -626,6 +719,35 @@ mod tests {
             history: [Traffic::default(); crate::demo::WINDOW],
             available: 0,
         }
+    }
+
+    #[test]
+    fn default_tracks_new_apps_and_keeps_explicit_choices() {
+        let mut plans = Plans::default();
+        let a = Identity::Executable("/usr/bin/a".into());
+        let b = Identity::Executable("/usr/bin/b".into());
+        let wifi = Target {
+            name: "wifi".into(),
+            index: Some(2),
+        };
+        let vpn = Target {
+            name: "vpn".into(),
+            index: Some(3),
+        };
+        plans.set_default(Some(wifi.clone()));
+        let first = plans.effective(&a, "A").unwrap();
+        assert_eq!(first.policy, Policy::Strict);
+        assert_eq!(plans.count(), 0);
+        plans.assign(b.clone(), "B".into(), wifi.clone());
+        plans.review = Some((a.clone(), first));
+        plans.set_default(Some(vpn.clone()));
+        assert!(plans.review.is_none());
+        assert_eq!(plans.effective(&a, "A").unwrap().primary, vpn);
+        assert_eq!(plans.primary(&b), Some("wifi"));
+        plans.drafts.remove(&b);
+        assert_eq!(plans.primary(&b), Some("vpn"));
+        plans.set_default(None);
+        assert!(plans.effective(&a, "A").is_none());
     }
 
     #[test]

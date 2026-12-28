@@ -275,7 +275,7 @@ impl Plans {
 
     fn start(&mut self, key: Identity, plan: Plan, cx: &mut Context<Self>) {
         if self.active_label(&key).is_some()
-            || self.drafts.get(&key) != Some(&plan)
+            || self.effective(&key, &plan.name).as_ref() != Some(&plan)
             || self.review.take() != Some((key.clone(), plan.clone()))
         {
             return;

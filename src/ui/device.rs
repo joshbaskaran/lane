@@ -256,6 +256,7 @@ impl Device {
         if let Some(error) = &self.link_error {
             return body.child(format!("Interface discovery failed. {error}"));
         }
+        body = body.child(self.default_picker(cx));
         let mut visible = 0usize;
         for link in &self.links {
             let n = &link.info;
@@ -405,7 +406,7 @@ impl Device {
             })
             .collect();
         let mut body =
-            div().child(
+            div().child(self.default_picker(cx)).child(
                 div()
                     .flex()
                     .gap_2()
@@ -480,12 +481,13 @@ impl Device {
                                     .child(app.name.clone()),
                             )
                             .when_some(draft, |d, n| {
-                                d.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(0xfbbf24))
-                                        .child(format!("Draft  ·  {n}")),
-                                )
+                                d.child(div().text_xs().text_color(rgb(0xfbbf24)).child(
+                                    if self.plans.read(cx).overridden(&identity) {
+                                        format!("Draft  ·  {n}")
+                                    } else {
+                                        format!("Default  ·  {n}")
+                                    },
+                                ))
                             })
                             .child(
                                 div()

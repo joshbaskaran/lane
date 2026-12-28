@@ -45,6 +45,8 @@ Default route entries do not guarantee internet connectivity or identify the act
 
 ## Preview app assignments and check Linux routing
 
+Choose a **Default network** under **This device → Networks** or **Applications**. New Lane launches follow that network in Strict mode for this session. Choosing a network or changing failure behavior for one app creates an exception. Select **Use default** to remove it. **Off** clears the default and keeps exceptions. This does not change system routes, running apps or launches outside Lane.
+
 In **This device → Applications**, select a running or installed app and choose a primary interface. Pick Strict, System fallback or one backup interface. The preview compares IPv4 and IPv6 behavior with the primary available or down. It uses link state and addresses, so it cannot prove connectivity or DNS isolation. System fallback requires a single eligible default interface. Missing address families stay blocked on the chosen launch network.
 
 Open **Routing lab** to review, edit or remove drafts. Network cards link back to their drafts. Drafts use the discovered application identity and interface name and index. They live only in this window, survive switching views and are never sent to the service. Editing a draft never reroutes an existing application.
