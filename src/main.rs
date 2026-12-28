@@ -80,7 +80,7 @@ fn main() -> ExitCode {
         .detach();
         cx.open_window(window_options(live, cx), move |window, cx| {
             let Some(store) = store else {
-                let view = cx.new(|cx| ui::device::Device::new(window, cx));
+                let view = cx.new(|cx| ui::device::Device::new(window, cx, tray_mode));
                 return cx.new(|cx| gpui_component::Root::new(view, window, cx));
             };
             let view = cx.new(|cx: &mut Context<ui::Dashboard>| {

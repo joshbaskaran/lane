@@ -103,7 +103,7 @@ pub fn connect() -> Option<Tray> {
 impl Tray {
     pub fn run(self, cx: &mut App) {
         cx.set_quit_mode(QuitMode::Explicit);
-        let plans = cx.new(|_| Plans::load());
+        let plans = cx.new(Plans::load_for_tray);
         cx.spawn(async move |cx| {
             // Preserve launch controls across closes while releasing the history
             // writer and discovery subscription when there is no window.

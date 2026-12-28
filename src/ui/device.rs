@@ -77,8 +77,12 @@ pub struct Device {
 }
 
 impl Device {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let plans = cx.new(|_| Plans::load());
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, tray_start: bool) -> Self {
+        let plans = if tray_start {
+            cx.new(Plans::load_for_tray)
+        } else {
+            cx.new(|_| Plans::load())
+        };
         Self::with_plans(window, cx, plans)
     }
 

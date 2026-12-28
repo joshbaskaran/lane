@@ -19,6 +19,8 @@ pub const HELP: &str = "Usage: lane [--demo | --live | --tray | COMMAND [--json]
                  Start a new process on one network (experimental)
   routing-session IFACE [SECOND_IFACE]  Request 60s of marked routing (optional system helper)
   routing-session --apps IFACE [SECOND_IFACE]  Follow saved app choices for 60s (experimental)
+  routing-session --remember IFACE [SECOND_IFACE]  Approve automatic guard at tray startup
+  routing-session --revoke  Forget saved guard approval after stopping
   routing-session --guard IFACE [SECOND_IFACE]  Block unclassified desktop apps until Ctrl+C (experimental)
   validate-routing  Test policy routing in a disposable network namespace";
 

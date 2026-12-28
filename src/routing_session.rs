@@ -83,7 +83,7 @@ fn exchange(
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     stream.set_read_timeout(Some(Duration::from_secs(90)))?;
     stream.write_all(request.as_bytes())?;
-    let guarded = request.starts_with("v4 guard ");
+    let guarded = request.starts_with("v4 guard ") || request.starts_with("v4 resume ");
     let apps = guarded || request.starts_with("v3 apps ");
     let version = if guarded {
         "v4"
@@ -170,16 +170,58 @@ fn connect() -> io::Result<UnixStream> {
     Ok(socket)
 }
 
+/// This is a startup hint only. The system service independently validates
+/// the peer, active desktop session and root-owned approval on every resume.
+pub(crate) fn approved() -> Option<Vec<String>> {
+    use std::os::unix::fs::MetadataExt;
+    let path = format!("/var/lib/lane-routing/{}.json", Uid::current().as_raw());
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 || meta.len() > 128 {
+        return None;
+    }
+    let names: Vec<String> = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    frame(&names.iter().map(Into::into).collect::<Vec<_>>())?;
+    Some(names)
+}
+
+pub(crate) fn configure(links: Option<&[OsString]>) -> io::Result<()> {
+    let (request, reply) = match links {
+        Some(names) => (
+            frame(names)
+                .ok_or_else(|| io::Error::other("Invalid guard interfaces"))?
+                .replacen("v1 lease ", "v4 remember ", 1),
+            "v4 saved\n",
+        ),
+        None => ("v4 revoke\n".into(), "v4 revoked\n"),
+    };
+    let mut socket = connect()?;
+    socket.set_read_timeout(Some(Duration::from_secs(75)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+    socket.write_all(request.as_bytes())?;
+    let mut ack = vec![0; reply.len()];
+    if socket.read_exact(&mut ack).is_err() || ack != reply.as_bytes() {
+        return Err(io::Error::other(
+            "Approval change unconfirmed. Stop any active session and check lane-routing.service.",
+        ));
+    }
+    Ok(())
+}
+
 /// The UI owns the sender. Closing its last handle stops at the next poll.
 /// Keep reading until the helper explicitly confirms journal cleanup.
 pub(crate) fn guard(
     links: Vec<OsString>,
+    resume: bool,
     stop: async_channel::Receiver<()>,
     ready: impl FnOnce(),
 ) -> io::Result<()> {
     let request = frame(&links)
         .ok_or_else(|| io::Error::other("Invalid guard interfaces"))?
-        .replacen("v1 lease ", "v4 guard ", 1);
+        .replacen(
+            "v1 lease ",
+            if resume { "v4 resume " } else { "v4 guard " },
+            1,
+        );
     run_guard(connect()?, &request, stop, ready, || snapshot(true))
 }
 
@@ -205,6 +247,31 @@ fn run_guard(
 }
 
 pub fn run(args: &[OsString]) -> ExitCode {
+    let remember = args.first().is_some_and(|a| a == "--remember");
+    let revoke = args.first().is_some_and(|a| a == "--revoke");
+    if remember || revoke {
+        if (remember && frame(&args[1..]).is_none()) || (revoke && args.len() != 1) {
+            eprintln!("Usage: lane routing-session --remember IFACE [SECOND_IFACE] | --revoke");
+            return ExitCode::from(2);
+        }
+        return match configure(remember.then_some(&args[1..])) {
+            Ok(()) => {
+                println!(
+                    "{}",
+                    if remember {
+                        "Guard approved for tray startup."
+                    } else {
+                        "Guard approval revoked."
+                    }
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("Lane: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let apps = args.first().is_some_and(|arg| arg == "--apps");
     let guarded = args.first().is_some_and(|arg| arg == "--guard");
     let Some(request) = frame(&args[usize::from(apps || guarded)..]) else {
